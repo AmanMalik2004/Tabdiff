@@ -1,0 +1,7 @@
+,official code (Direction 1),ours (FULL)
+"imputation AUC, members",0.97,0.654
+"imputation AUC, non-members",0.63,0.647
+"MIA AUC, CFG imputation (w=0)",0.7,0.503
+"MIA AUC, DCR on synthetic data",0.51,0.505
+"MIA AUC, tabular default",0.52,0.519
+"MIA AUC, tabular over-fitted",0.61,0.779

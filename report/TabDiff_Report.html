@@ -1,0 +1,1567 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>TabDiff for Synthetic Patient Data</title>
+<style>
+/* Black-and-white academic report, A4. Serif body, sans headings, ruled tables. */
+:root{ --ink:#000; --muted:#444; --rule:#000; --hair:#bbb; --shade:#efefef;
+  --serif:Cambria,"Georgia","Times New Roman",serif; --sans:"Segoe UI",Arial,Helvetica,sans-serif; --mono:Consolas,"Courier New",monospace; color-scheme:light }
+@page{ size:A4; margin:20mm 19mm 20mm 19mm }
+*{box-sizing:border-box}
+html{background:#fff}
+body{margin:0 auto;max-width:180mm;padding:24px 16px;background:#fff;color:var(--ink);font:10.5pt/1.5 var(--serif)}
+@media print{ body{padding:0;max-width:none} }
+h1,h2,h3{font-family:var(--sans);color:var(--ink);text-wrap:balance;margin:0}
+h1{font-size:21pt;line-height:1.15;font-weight:700;letter-spacing:-.01em}
+h2{font-size:13pt;margin:20pt 0 6pt;padding-bottom:3pt;border-bottom:1.2pt solid var(--rule);break-after:avoid}
+h3{font-size:10.5pt;margin:12pt 0 4pt;break-after:avoid}
+p{margin:0 0 7pt}
+ul,ol{margin:0 0 8pt;padding-left:20pt} li{margin:0 0 3pt}
+code{font-family:var(--mono);font-size:9pt;background:var(--shade);padding:0 3px}
+a{color:var(--ink)}
+.title{border-top:3pt solid var(--rule);border-bottom:1pt solid var(--rule);padding:14pt 0 12pt;margin-bottom:14pt;display:grid;gap:8pt}
+.course{font-family:var(--sans);font-size:9pt;letter-spacing:.08em;text-transform:uppercase}
+.members{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:4pt 14pt;font-family:var(--sans);font-size:9.5pt}
+.members b{display:block;font-size:10pt}
+.meta{font-family:var(--sans);font-size:9pt;color:var(--muted)}
+.abstract{border:1pt solid var(--rule);padding:9pt 12pt;margin:0 0 6pt}
+.abstract h2{border:0;margin:0 0 4pt;padding:0;font-size:10.5pt;letter-spacing:.06em;text-transform:uppercase}
+.abstract p:last-child{margin-bottom:0}
+table{border-collapse:collapse;width:100%;margin:6pt 0 10pt;font:9pt/1.35 var(--sans);break-inside:avoid}
+thead th{border-top:1.2pt solid var(--rule);border-bottom:.8pt solid var(--rule);text-align:left;padding:4pt 6pt;font-weight:700;vertical-align:bottom}
+td{padding:3.5pt 6pt;border-bottom:.4pt solid var(--hair);vertical-align:top}
+tbody tr:last-child td{border-bottom:1.2pt solid var(--rule)}
+td.n,th.n{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
+caption{caption-side:bottom;text-align:left;font:8.5pt/1.4 var(--sans);color:var(--muted);padding-top:4pt}
+figure{margin:10pt 0 12pt;break-inside:avoid}
+figure svg{width:100%;height:auto;display:block}
+figure.narrow svg{max-width:125mm;margin:0 auto}
+figcaption{font:8.5pt/1.4 var(--sans);color:var(--muted);margin-top:4pt}
+figcaption b,caption b{color:var(--ink)}
+.formula{font-style:italic;text-align:center;margin:4pt 0 8pt;font-size:11pt}
+.note{font-size:9.5pt;color:var(--muted)}
+.wrap{overflow-x:auto}
+@media (max-width:600px){ .members{grid-template-columns:minmax(0,1fr)} body{font-size:10pt} }
+</style>
+</head>
+<body>
+
+<header class="title">
+  <div class="course">AI4009 Generative AI · Fall 2026 · Project Report</div>
+  <h1>TabDiff for Synthetic Patient Data: Privacy-Aware Generation of Mixed-Type Diabetes Records</h1>
+  <div class="members">
+    <div><b>Aman Malik</b>23K-0871</div>
+    <div><b>Muhammad Ahsen Tahir</b>23K-0606</div>
+    <div><b>Abdul Rehman</b>23K-0854</div>
+  </div>
+  <div class="meta">27 November 2026</div>
+</header>
+
+<section class="abstract">
+<h2>Abstract</h2>
+<p>Our from-scratch TabDiff beats CTGAN and TVAE on fidelity and utility for synthetic diabetes patient records, with no sign of memorisation. We implemented the mixed-type diffusion model of Shi et al. (ICLR 2025) in PyTorch and trained it on 61,059 encounters from the UCI Diabetes 130-US Hospitals dataset (9 numeric and 28 categorical columns). Over 3 seeds, a classifier separates TabDiff rows from real rows with AUC 0.596 (CTGAN 0.973, TVAE 0.999), and a readmission model trained on TabDiff data reaches 98.1% of the real-data AUC (0.687 vs 0.700).</p>
+<p>Two results go against expectations. First, the paper's learned per-column noise schedules lost to one shared fixed schedule at every sampling-step count (C2ST 0.608 vs 0.514 at 50 steps). Second, classifier-free-guidance imputation of the target did not leak training membership (attack AUC at most 0.509 in every setting), unlike the official-code run (0.70). We report both as measured.</p>
+</section>
+
+<h2>1. Introduction</h2>
+<p>Patient records are hard to share because of privacy rules, so researchers often lack data to build and test medical models. Real clinical tables also mix numeric columns (age, lab counts, visits) with categorical ones (diagnosis codes, medications), and many generators handle one type well and the other badly.</p>
+<p>TabDiff (Shi, Xu, Hua, Zhang, Ermon and Leskovec, ICLR 2025) models both types in one continuous-time diffusion process, with a learnable noise schedule per column. We ask three questions of a synthetic table it produces:</p>
+<ol>
+  <li><b>Fidelity.</b> Does it match the real table, column by column and pair by pair?</li>
+  <li><b>Utility.</b> Can a readmission classifier trained only on synthetic rows predict real held-out patients?</li>
+  <li><b>Privacy.</b> Are synthetic rows copies of training patients, and can an attacker tell who was in the training set?</li>
+</ol>
+<p>As an extension, we also test whether classifier-free-guidance (CFG) imputation of a hidden column leaks training membership when the synthetic table itself does not. An interactive companion, the TabDiff Patient Lab, runs the trained model in the browser and lets readers explore every result below. It is in the <code>ui</code> folder next to this report (see <code>ui/README.md</code>).</p>
+
+<h2>2. Data and pipeline</h2>
+<p>We rebuild the proposal's 37-column table from the public UCI file (101,766 encounters, 50 raw columns) rather than from the TabDiff repository.</p>
+<div class="wrap"><table>
+<thead><tr><th style="width:28%">Item</th><th>Value</th></tr></thead>
+<tbody>
+<tr><td>Rows</td><td>101,766 encounters</td></tr>
+<tr><td>Numeric columns (9)</td><td>num_lab_procedures, num_medications, number_outpatient, number_emergency, number_inpatient, age (decade, ordinal), time_in_hospital, num_procedures, number_diagnoses</td></tr>
+<tr><td>Categorical columns (27)</td><td>race, gender, admission type, discharge disposition, admission source, diag_1–3, max_glu_serum, A1Cresult, the 15 most-used medication columns, change, diabetesMed</td></tr>
+<tr><td>Target</td><td>readmitted: 1 if readmitted at all (&lt;30 or &gt;30 days), else 0; positive rate 46.1%</td></tr>
+<tr><td>Largest cardinalities</td><td>diag_3 790, diag_2 749, diag_1 717 categories (2,209 one-hot width in total)</td></tr>
+<tr><td>Split</td><td>Stratified 60/20/20, random_state 42: train 61,059 · validation 20,353 · test 20,354</td></tr>
+</tbody></table></div>
+<p>Processing steps, in order:</p>
+<ol>
+  <li>Drop identifier and mostly-missing columns; map <code>?</code> to its own category <code>empty</code>.</li>
+  <li>Encode age bands as an ordinal 0–9 numeric column.</li>
+  <li>Fit a quantile transform to a standard normal on the training split only (numeric columns).</li>
+  <li>Encode categories as integer codes (most frequent = 0) plus one extra mask index per column.</li>
+  <li>Check the round trip: 500 training rows transform and invert with 100% exact match on both column types.</li>
+</ol>
+<p>Generators see only the training split. The validation split picks sampler settings and runs ablations; the test split is used only for final numbers. 119 test rows with categories unseen in training are excluded from the privacy analysis.</p>
+
+<h2>3. Method</h2>
+<p>We wrote TabDiff ourselves from the paper's description (1.80 M parameters); the official repository was not used for the model.</p>
+<p><b>Joint diffusion.</b> Time runs over t ∈ (0.001, 1]. Numeric columns get EDM-style variance-exploding Gaussian noise with Karras preconditioning. Categorical columns use masked (absorbing-state) diffusion: each value is replaced by a [MASK] token with probability m<sub>j</sub>(t).</p>
+<p><b>Per-column learnable schedules.</b> Numeric column j uses a power-mean schedule with learnable ρ<sub>j</sub> (range 1–20, init 7), σ<sub>min</sub> = 0.002 and σ<sub>max</sub> = 80:</p>
+<p class="formula">σ<sub>j</sub>(t) = ( σ<sub>min</sub><sup>1/ρ<sub>j</sub></sup> + t · ( σ<sub>max</sub><sup>1/ρ<sub>j</sub></sup> − σ<sub>min</sub><sup>1/ρ<sub>j</sub></sup> ) )<sup>ρ<sub>j</sub></sup></p>
+<p>Categorical column j has mask probability m<sub>j</sub>(t) = t<sup>k<sub>j</sub></sup> with learnable k<sub>j</sub> (range 0.5–4, init 1) and ELBO weight k<sub>j</sub> / t. ρ<sub>j</sub> trains by reparameterisation. Because the mask is a discrete sample, k<sub>j</sub> trains with a score-function (REINFORCE) estimator with a batch-mean baseline. The ablation arm fixes ρ = 7 and k = 1 for every column.</p>
+<p><b>Denoiser.</b> One token per column (a linear tokenizer for numerics plus the noise feature log(σ<sub>j</sub>)/4, an embedding for categoricals) plus a column embedding. Four pre-norm transformer blocks (width 128, 4 heads) with adaLN-Zero time conditioning, and one output head per column.</p>
+<p><b>Training.</b> AdamW (lr 5e-4, 200-step warm-up, cosine decay), batch 4,096, 30,000 iterations, EMA 0.999, fp16 autocast, gradient clipping at 1.0. The categorical loss weight anneals from 1 to 0.1. One run takes about 33 minutes on an A100-40GB via Modal.</p>
+<p><b>Sampler.</b> Heun second-order steps for numerics and ancestral unmasking for categoricals. A churn step controlled by γ re-injects Gaussian noise and re-masks revealed categories; γ = 0 is deterministic. γ was chosen on validation shape + trend: 0.0 → 1.9578, 0.1 → 1.9578, 0.3 → 1.9451; 0.1 won on the fifth decimal.</p>
+<p><b>Classifier-free guidance.</b> A conditional model (all columns, target masked) and a small target-only unconditional model (width 64, 2 layers, 8,000 iterations) give guided log-probabilities (1 + w) log p<sub>cond</sub> − w log p<sub>uncond</sub>. Known columns are re-noised to the current level at every step.</p>
+<p><b>Baselines.</b> CTGAN and TVAE from the <code>ctgan</code> library (Xu et al., 2019), 150 epochs each, batch 500, on the same training split (21.2 and 7.0 minutes).</p>
+
+<h2>4. Evaluation protocol</h2>
+<p>All metrics are our own implementations, so absolute values are not numerically identical to published toolkits. Each generator produces 61,059 rows (the size of the training split).</p>
+<div class="wrap"><table>
+<thead><tr><th style="width:20%">Metric</th><th style="width:15%">Goal</th><th>Definition</th></tr></thead>
+<tbody>
+<tr><td>Column shape</td><td>higher, 1 ideal</td><td>Mean over columns of 1 − KS statistic (numeric) or 1 − total variation (categorical), against the real training split</td></tr>
+<tr><td>Trend error</td><td>lower, 0 ideal</td><td>1 − mean pairwise dependence similarity: 1 − |Δ Pearson|/2 for numeric pairs, 1 − TV between contingency tables otherwise (numerics in 10 quantile bins)</td></tr>
+<tr><td>C2ST AUC</td><td>0.5 ideal</td><td>Gradient-boosting classifier separating 20,000 real from 20,000 synthetic rows, 70/30 split</td></tr>
+<tr><td>α-precision, β-recall</td><td>higher, 1 ideal</td><td>Our approximation of Alaa et al. (2022) in a Deep-SVDD embedding, 5,000 rows each</td></tr>
+<tr><td>Utility AUC / accuracy</td><td>higher</td><td>Gradient boosting trained on synthetic rows, tested on the real test split; real-data training is the upper bound</td></tr>
+<tr><td>Parity gaps</td><td>close to real</td><td>Gap in positive-prediction rate by gender, and the largest gap across race groups with at least 100 rows</td></tr>
+<tr><td>DCR share</td><td>0.5 ideal</td><td>Share of synthetic rows closer (Gower distance) to a training row than to a test row; above 0.5 suggests copying</td></tr>
+<tr><td>DCR attack AUC</td><td>0.5 ideal</td><td>Membership attack scoring 20,235 members and 20,235 non-members by distance to the nearest synthetic row</td></tr>
+</tbody></table></div>
+<p>A real-vs-real sanity check (two halves of the training split) gives shape 0.993, trend error 0.022 and C2ST 0.515, which sets the noise floor for these metrics.</p>
+
+<h2>5. Main results</h2>
+<p>TabDiff wins every fidelity and utility metric except α-precision and β-recall, and all three generators look the same on privacy.</p>
+<div class="wrap"><table>
+<thead><tr><th>Metric</th><th>Goal</th><th class="n">TabDiff (ours)</th><th class="n">CTGAN</th><th class="n">TVAE</th><th class="n">Real train</th></tr></thead>
+<tbody>
+<tr><td>Column shape</td><td>↑</td><td class="n"><b>0.993</b> ± 0.000</td><td class="n">0.926</td><td class="n">0.874</td><td class="n">–</td></tr>
+<tr><td>Trend error</td><td>↓</td><td class="n"><b>0.027</b> ± 0.000</td><td class="n">0.133</td><td class="n">0.221</td><td class="n">–</td></tr>
+<tr><td>C2ST AUC</td><td>→ 0.5</td><td class="n"><b>0.596</b> ± 0.002</td><td class="n">0.973</td><td class="n">0.999</td><td class="n">–</td></tr>
+<tr><td>α-precision</td><td>↑</td><td class="n">0.875 ± 0.002</td><td class="n">0.513</td><td class="n"><b>0.897</b></td><td class="n">–</td></tr>
+<tr><td>β-recall</td><td>↑</td><td class="n">0.733 ± 0.010</td><td class="n"><b>0.757</b></td><td class="n">0.252</td><td class="n">–</td></tr>
+<tr><td>Utility AUC</td><td>↑</td><td class="n"><b>0.687</b> ± 0.001</td><td class="n">0.609</td><td class="n">0.629</td><td class="n">0.700</td></tr>
+<tr><td>Utility accuracy</td><td>↑</td><td class="n"><b>0.635</b> ± 0.001</td><td class="n">0.543</td><td class="n">0.602</td><td class="n">0.646</td></tr>
+<tr><td>Parity gap, gender</td><td>≈ real</td><td class="n">0.037 ± 0.006</td><td class="n">0.002</td><td class="n">0.052</td><td class="n">0.038</td></tr>
+<tr><td>Parity gap, race</td><td>≈ real</td><td class="n">0.222 ± 0.013</td><td class="n">0.016</td><td class="n">0.225</td><td class="n">0.251</td></tr>
+<tr><td>DCR share</td><td>→ 0.5</td><td class="n">0.503 ± 0.005</td><td class="n">0.499</td><td class="n">0.495</td><td class="n">–</td></tr>
+<tr><td>DCR attack AUC</td><td>→ 0.5</td><td class="n">0.505 ± 0.001</td><td class="n">0.504</td><td class="n">0.505</td><td class="n">–</td></tr>
+</tbody>
+<caption><b>Table 1.</b> Main results. TabDiff is the mean ± std of 3 seeds (sampler: 50 steps, γ = 0.1). The best generator per row is in bold.</caption>
+</table></div>
+<figure><svg xmlns:xlink="http://www.w3.org/1999/xlink" width="455.67pt" height="167.356406pt" viewBox="0 0 455.67 167.356406" xmlns="http://www.w3.org/2000/svg" version="1.1">
+ <metadata>
+  <rdf:RDF xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:cc="http://creativecommons.org/ns#" xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+   <cc:Work>
+    <dc:type rdf:resource="http://purl.org/dc/dcmitype/StillImage"/>
+    <dc:date>2026-11-27T16:21:30.981569</dc:date>
+    <dc:format>image/svg+xml</dc:format>
+    <dc:creator>
+     <cc:Agent>
+      <dc:title>Matplotlib v3.10.0, https://matplotlib.org/</dc:title>
+     </cc:Agent>
+    </dc:creator>
+   </cc:Work>
+  </rdf:RDF>
+ </metadata>
+ <defs>
+  <style type="text/css">*{stroke-linejoin: round; stroke-linecap: butt}</style>
+ </defs>
+ <g id="figure_1">
+  <g id="patch_1">
+   <path d="M 0 167.356406 
+L 455.67 167.356406 
+L 455.67 0 
+L 0 0 
+z
+" style="fill: #ffffff"/>
+  </g>
+  <g id="axes_1">
+   <g id="patch_2">
+    <path d="M 26.71 148.210469 
+L 214.02 148.210469 
+L 214.02 19.751719 
+L 26.71 19.751719 
+z
+" style="fill: #ffffff"/>
+   </g>
+   <g id="patch_3">
+    <path d="M 35.224091 227.262007 
+L 75.519788 227.262007 
+L 75.519788 109.475215 
+L 35.224091 109.475215 
+z
+" clip-path="url(#p00b4c8d062)" style="stroke: #000000; stroke-width: 0.8; stroke-linejoin: miter"/>
+   </g>
+   <g id="patch_4">
+    <path d="M 100.217151 227.262007 
+L 140.512849 227.262007 
+L 140.512849 34.96914 
+L 100.217151 34.96914 
+z
+" clip-path="url(#p00b4c8d062)" style="fill: url(#h5b48375436); stroke: #000000; stroke-width: 0.8; stroke-linejoin: miter"/>
+   </g>
+   <g id="patch_5">
+    <path d="M 165.210212 227.262007 
+L 205.505909 227.262007 
+L 205.505909 29.83079 
+L 165.210212 29.83079 
+z
+" clip-path="url(#p00b4c8d062)" style="fill: #a6a6a6; stroke: #000000; stroke-width: 0.8; stroke-linejoin: miter"/>
+   </g>
+   <g id="matplotlib.axis_1">
+    <g id="xtick_1">
+     <g id="line2d_1"/>
+     <g id="text_1">
+      <text style="font-size: 9px; font-family: 'Arial'; text-anchor: middle" x="55.37194" y="158.262188" transform="rotate(-0 55.37194 158.262188)">TabDiff (ours)</text>
+     </g>
+    </g>
+    <g id="xtick_2">
+     <g id="line2d_2"/>
+     <g id="text_2">
+      <text style="font-size: 9px; font-family: 'Arial'; text-anchor: middle" x="120.365" y="158.1525" transform="rotate(-0 120.365 158.1525)">CTGAN</text>
+     </g>
+    </g>
+    <g id="xtick_3">
+     <g id="line2d_3"/>
+     <g id="text_3">
+      <text style="font-size: 9px; font-family: 'Arial'; text-anchor: middle" x="185.35806" y="158.1525" transform="rotate(-0 185.35806 158.1525)">TVAE</text>
+     </g>
+    </g>
+   </g>
+   <g id="matplotlib.axis_2">
+    <g id="ytick_1">
+     <g id="line2d_4">
+      <defs>
+       <path id="m6464e116f2" d="M 0 0 
+L -3.5 0 
+" style="stroke: #000000; stroke-width: 0.8"/>
+      </defs>
+      <g>
+       <use xlink:href="#m6464e116f2" x="26.71" y="148.210469" style="stroke: #000000; stroke-width: 0.8"/>
+      </g>
+     </g>
+     <g id="text_4">
+      <text style="font-size: 9px; font-family: 'Arial'; text-anchor: end" x="19.71" y="151.431484" transform="rotate(-0 19.71 151.431484)">0.4</text>
+     </g>
+    </g>
+    <g id="ytick_2">
+     <g id="line2d_5">
+      <g>
+       <use xlink:href="#m6464e116f2" x="26.71" y="128.447584" style="stroke: #000000; stroke-width: 0.8"/>
+      </g>
+     </g>
+     <g id="text_5">
+      <text style="font-size: 9px; font-family: 'Arial'; text-anchor: end" x="19.71" y="131.6686" transform="rotate(-0 19.71 131.6686)">0.5</text>
+     </g>
+    </g>
+    <g id="ytick_3">
+     <g id="line2d_6">
+      <g>
+       <use xlink:href="#m6464e116f2" x="26.71" y="108.6847" style="stroke: #000000; stroke-width: 0.8"/>
+      </g>
+     </g>
+     <g id="text_6">
+      <text style="font-size: 9px; font-family: 'Arial'; text-anchor: end" x="19.71" y="111.905715" transform="rotate(-0 19.71 111.905715)">0.6</text>
+     </g>
+    </g>
+    <g id="ytick_4">
+     <g id="line2d_7">
+      <g>
+       <use xlink:href="#m6464e116f2" x="26.71" y="88.921815" style="stroke: #000000; stroke-width: 0.8"/>
+      </g>
+     </g>
+     <g id="text_7">
+      <text style="font-size: 9px; font-family: 'Arial'; text-anchor: end" x="19.71" y="92.142831" transform="rotate(-0 19.71 92.142831)">0.7</text>
+     </g>
+    </g>
+    <g id="ytick_5">
+     <g id="line2d_8">
+      <g>
+       <use xlink:href="#m6464e116f2" x="26.71" y="69.15893" style="stroke: #000000; stroke-width: 0.8"/>
+      </g>
+     </g>
+     <g id="text_8">
+      <text style="font-size: 9px; font-family: 'Arial'; text-anchor: end" x="19.71" y="72.379946" transform="rotate(-0 19.71 72.379946)">0.8</text>
+     </g>
+    </g>
+    <g id="ytick_6">
+     <g id="line2d_9">
+      <g>
+       <use xlink:href="#m6464e116f2" x="26.71" y="49.396046" style="stroke: #000000; stroke-width: 0.8"/>
+      </g>
+     </g>
+     <g id="text_9">
+      <text style="font-size: 9px; font-family: 'Arial'; text-anchor: end" x="19.71" y="52.617061" transform="rotate(-0 19.71 52.617061)">0.9</text>
+     </g>
+    </g>
+    <g id="ytick_7">
+     <g id="line2d_10">
+      <g>
+       <use xlink:href="#m6464e116f2" x="26.71" y="29.633161" style="stroke: #000000; stroke-width: 0.8"/>
+      </g>
+     </g>
+     <g id="text_10">
+      <text style="font-size: 9px; font-family: 'Arial'; text-anchor: end" x="19.71" y="32.854177" transform="rotate(-0 19.71 32.854177)">1.0</text>
+     </g>
+    </g>
+   </g>
+   <g id="line2d_11">
+    <path d="M 26.71 128.447584 
+L 214.02 128.447584 
+" clip-path="url(#p00b4c8d062)" style="fill: none; stroke-dasharray: 3.2,2.4; stroke-dashoffset: 0; stroke: #000000; stroke-width: 0.8"/>
+   </g>
+   <g id="patch_6">
+    <path d="M 26.71 148.210469 
+L 26.71 19.751719 
+" style="fill: none; stroke: #000000; stroke-width: 0.8; stroke-linejoin: miter; stroke-linecap: square"/>
+   </g>
+   <g id="patch_7">
+    <path d="M 26.71 148.210469 
+L 214.02 148.210469 
+" style="fill: none; stroke: #000000; stroke-width: 0.8; stroke-linejoin: miter; stroke-linecap: square"/>
+   </g>
+   <g id="text_11">
+    <text style="font-size: 8px; font-family: 'Arial'; text-anchor: middle" x="55.37194" y="105.31604" transform="rotate(-0 55.37194 105.31604)">0.596</text>
+   </g>
+   <g id="text_12">
+    <text style="font-size: 8px; font-family: 'Arial'; text-anchor: middle" x="120.365" y="30.809965" transform="rotate(-0 120.365 30.809965)">0.973</text>
+   </g>
+   <g id="text_13">
+    <text style="font-size: 8px; font-family: 'Arial'; text-anchor: middle" x="185.35806" y="25.671615" transform="rotate(-0 185.35806 25.671615)">0.999</text>
+   </g>
+   <g id="text_14">
+    <text style="font-size: 9px; font-family: 'Arial'; text-anchor: start" x="26.71" y="13.751719" transform="rotate(-0 26.71 13.751719)">Real-vs-fake classifier (C2ST AUC)</text>
+   </g>
+  </g>
+  <g id="axes_2">
+   <g id="patch_8">
+    <path d="M 261.16 148.210469 
+L 448.47 148.210469 
+L 448.47 19.751719 
+L 261.16 19.751719 
+z
+" style="fill: #ffffff"/>
+   </g>
+   <g id="patch_9">
+    <path d="M 269.674091 405.127969 
+L 309.969788 405.127969 
+L 309.969788 52.123324 
+L 269.674091 52.123324 
+z
+" clip-path="url(#pb42a2beaf7)" style="stroke: #000000; stroke-width: 0.8; stroke-linejoin: miter"/>
+   </g>
+   <g id="patch_10">
+    <path d="M 334.667151 405.127969 
+L 374.962849 405.127969 
+L 374.962849 92.202454 
+L 334.667151 92.202454 
+z
+" clip-path="url(#pb42a2beaf7)" style="fill: url(#h5b48375436); stroke: #000000; stroke-width: 0.8; stroke-linejoin: miter"/>
+   </g>
+   <g id="patch_11">
+    <path d="M 399.660212 405.127969 
+L 439.955909 405.127969 
+L 439.955909 81.925754 
+L 399.660212 81.925754 
+z
+" clip-path="url(#pb42a2beaf7)" style="fill: #a6a6a6; stroke: #000000; stroke-width: 0.8; stroke-linejoin: miter"/>
+   </g>
+   <g id="matplotlib.axis_3">
+    <g id="xtick_4">
+     <g id="line2d_12"/>
+     <g id="text_15">
+      <text style="font-size: 9px; font-family: 'Arial'; text-anchor: middle" x="289.82194" y="158.262188" transform="rotate(-0 289.82194 158.262188)">TabDiff (ours)</text>
+     </g>
+    </g>
+    <g id="xtick_5">
+     <g id="line2d_13"/>
+     <g id="text_16">
+      <text style="font-size: 9px; font-family: 'Arial'; text-anchor: middle" x="354.815" y="158.1525" transform="rotate(-0 354.815 158.1525)">CTGAN</text>
+     </g>
+    </g>
+    <g id="xtick_6">
+     <g id="line2d_14"/>
+     <g id="text_17">
+      <text style="font-size: 9px; font-family: 'Arial'; text-anchor: middle" x="419.80806" y="158.1525" transform="rotate(-0 419.80806 158.1525)">TVAE</text>
+     </g>
+    </g>
+   </g>
+   <g id="matplotlib.axis_4">
+    <g id="ytick_8">
+     <g id="line2d_15">
+      <g>
+       <use xlink:href="#m6464e116f2" x="261.16" y="148.210469" style="stroke: #000000; stroke-width: 0.8"/>
+      </g>
+     </g>
+     <g id="text_18">
+      <text style="font-size: 9px; font-family: 'Arial'; text-anchor: end" x="254.16" y="151.431484" transform="rotate(-0 254.16 151.431484)">0.50</text>
+     </g>
+    </g>
+    <g id="ytick_9">
+     <g id="line2d_16">
+      <g>
+       <use xlink:href="#m6464e116f2" x="261.16" y="122.518719" style="stroke: #000000; stroke-width: 0.8"/>
+      </g>
+     </g>
+     <g id="text_19">
+      <text style="font-size: 9px; font-family: 'Arial'; text-anchor: end" x="254.16" y="125.739734" transform="rotate(-0 254.16 125.739734)">0.55</text>
+     </g>
+    </g>
+    <g id="ytick_10">
+     <g id="line2d_17">
+      <g>
+       <use xlink:href="#m6464e116f2" x="261.16" y="96.826969" style="stroke: #000000; stroke-width: 0.8"/>
+      </g>
+     </g>
+     <g id="text_20">
+      <text style="font-size: 9px; font-family: 'Arial'; text-anchor: end" x="254.16" y="100.047984" transform="rotate(-0 254.16 100.047984)">0.60</text>
+     </g>
+    </g>
+    <g id="ytick_11">
+     <g id="line2d_18">
+      <g>
+       <use xlink:href="#m6464e116f2" x="261.16" y="71.135219" style="stroke: #000000; stroke-width: 0.8"/>
+      </g>
+     </g>
+     <g id="text_21">
+      <text style="font-size: 9px; font-family: 'Arial'; text-anchor: end" x="254.16" y="74.356234" transform="rotate(-0 254.16 74.356234)">0.65</text>
+     </g>
+    </g>
+    <g id="ytick_12">
+     <g id="line2d_19">
+      <g>
+       <use xlink:href="#m6464e116f2" x="261.16" y="45.443469" style="stroke: #000000; stroke-width: 0.8"/>
+      </g>
+     </g>
+     <g id="text_22">
+      <text style="font-size: 9px; font-family: 'Arial'; text-anchor: end" x="254.16" y="48.664484" transform="rotate(-0 254.16 48.664484)">0.70</text>
+     </g>
+    </g>
+    <g id="ytick_13">
+     <g id="line2d_20">
+      <g>
+       <use xlink:href="#m6464e116f2" x="261.16" y="19.751719" style="stroke: #000000; stroke-width: 0.8"/>
+      </g>
+     </g>
+     <g id="text_23">
+      <text style="font-size: 9px; font-family: 'Arial'; text-anchor: end" x="254.16" y="22.972734" transform="rotate(-0 254.16 22.972734)">0.75</text>
+     </g>
+    </g>
+   </g>
+   <g id="line2d_21">
+    <path d="M 261.16 45.443469 
+L 448.47 45.443469 
+" clip-path="url(#pb42a2beaf7)" style="fill: none; stroke-dasharray: 3.2,2.4; stroke-dashoffset: 0; stroke: #000000; stroke-width: 0.8"/>
+   </g>
+   <g id="patch_12">
+    <path d="M 261.16 148.210469 
+L 261.16 19.751719 
+" style="fill: none; stroke: #000000; stroke-width: 0.8; stroke-linejoin: miter; stroke-linecap: square"/>
+   </g>
+   <g id="patch_13">
+    <path d="M 261.16 148.210469 
+L 448.47 148.210469 
+" style="fill: none; stroke: #000000; stroke-width: 0.8; stroke-linejoin: miter; stroke-linecap: square"/>
+   </g>
+   <g id="text_24">
+    <text style="font-size: 8px; font-family: 'Arial'; text-anchor: middle" x="289.82194" y="41.284294" transform="rotate(-0 289.82194 41.284294)">0.687</text>
+   </g>
+   <g id="text_25">
+    <text style="font-size: 8px; font-family: 'Arial'; text-anchor: middle" x="354.815" y="88.043279" transform="rotate(-0 354.815 88.043279)">0.609</text>
+   </g>
+   <g id="text_26">
+    <text style="font-size: 8px; font-family: 'Arial'; text-anchor: middle" x="419.80806" y="77.766579" transform="rotate(-0 419.80806 77.766579)">0.629</text>
+   </g>
+   <g id="text_27">
+    <text style="font-size: 9px; font-family: 'Arial'; text-anchor: start" x="261.16" y="13.751719" transform="rotate(-0 261.16 13.751719)">Readmission utility AUC</text>
+   </g>
+  </g>
+ </g>
+ <defs>
+  <clipPath id="p00b4c8d062">
+   <rect x="26.71" y="19.751719" width="187.31" height="128.45875"/>
+  </clipPath>
+  <clipPath id="pb42a2beaf7">
+   <rect x="261.16" y="19.751719" width="187.31" height="128.45875"/>
+  </clipPath>
+ </defs>
+ <defs>
+  <pattern id="h5b48375436" patternUnits="userSpaceOnUse" x="0" y="0" width="72" height="72">
+   <rect x="0" y="0" width="73" height="73" fill="#ffffff"/>
+   <path d="M -36 36 
+L 36 -36 
+M -33 39 
+L 39 -33 
+M -30 42 
+L 42 -30 
+M -27 45 
+L 45 -27 
+M -24 48 
+L 48 -24 
+M -21 51 
+L 51 -21 
+M -18 54 
+L 54 -18 
+M -15 57 
+L 57 -15 
+M -12 60 
+L 60 -12 
+M -9 63 
+L 63 -9 
+M -6 66 
+L 66 -6 
+M -3 69 
+L 69 -3 
+M 0 72 
+L 72 0 
+M 3 75 
+L 75 3 
+M 6 78 
+L 78 6 
+M 9 81 
+L 81 9 
+M 12 84 
+L 84 12 
+M 15 87 
+L 87 15 
+M 18 90 
+L 90 18 
+M 21 93 
+L 93 21 
+M 24 96 
+L 96 24 
+M 27 99 
+L 99 27 
+M 30 102 
+L 102 30 
+M 33 105 
+L 105 33 
+M 36 108 
+L 108 36 
+" style="fill: #000000; stroke: #000000; stroke-width: 0.6; stroke-linecap: butt; stroke-linejoin: miter"/>
+  </pattern>
+ </defs>
+</svg>
+
+<figcaption><b>Figure 1.</b> Left: how easily a classifier tells synthetic rows from real ones; the dashed line is the ideal 0.5, where it cannot tell them apart. Right: test AUC of a readmission classifier trained only on each generator's rows; the dashed line is training on real data (0.700).</figcaption></figure>
+<p><b>Fidelity.</b> TabDiff's column shape (0.993) equals the real-vs-real floor, and its trend error (0.027) is close to that floor (0.022). C2ST is the hardest test: CTGAN and TVAE rows are almost perfectly separable, while TabDiff rows are only partly separable (0.596 vs 0.515 for real-vs-real). Per column, TabDiff's weakest marginal is num_medications (0.944), where it over-spreads the distribution (std 10.99 vs 8.10 real). TVAE has the highest α-precision but the lowest β-recall (0.252): it produces typical rows but misses much of the data's variety.</p>
+<p><b>Utility.</b> Training on TabDiff data keeps 98.1% of the real-data AUC. CTGAN's near-zero parity gaps are not a fairness win: its classifier has low accuracy (0.543) and rarely predicts the positive class, so every group gets the same rate. TabDiff reproduces the real gaps, which is what a faithful generator should do.</p>
+<p><b>Privacy.</b> DCR share and the distance attack sit at 0.5 for all three generators. This shows no copying, but it also means the test cannot rank them; a stronger attack would be needed for that.</p>
+
+<h2>6. Ablation: noise schedules and sampling steps</h2>
+<p>The shared fixed schedule (ρ = 7, k = 1) produced more realistic rows than the paper's learned per-column schedules at every step count, the opposite of the paper's finding. Both arms used the same seed, data and 30,000-iteration budget; only the schedule differed.</p>
+<figure class="narrow"><svg xmlns:xlink="http://www.w3.org/1999/xlink" width="336.515938pt" height="189.441734pt" viewBox="0 0 336.515938 189.441734" xmlns="http://www.w3.org/2000/svg" version="1.1">
+ <metadata>
+  <rdf:RDF xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:cc="http://creativecommons.org/ns#" xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+   <cc:Work>
+    <dc:type rdf:resource="http://purl.org/dc/dcmitype/StillImage"/>
+    <dc:date>2026-11-27T16:21:31.124970</dc:date>
+    <dc:format>image/svg+xml</dc:format>
+    <dc:creator>
+     <cc:Agent>
+      <dc:title>Matplotlib v3.10.0, https://matplotlib.org/</dc:title>
+     </cc:Agent>
+    </dc:creator>
+   </cc:Work>
+  </rdf:RDF>
+ </metadata>
+ <defs>
+  <style type="text/css">*{stroke-linejoin: round; stroke-linecap: butt}</style>
+ </defs>
+ <g id="figure_1">
+  <g id="patch_1">
+   <path d="M 0 189.441734 
+L 336.515938 189.441734 
+L 336.515938 0 
+L 0 0 
+z
+" style="fill: #ffffff"/>
+  </g>
+  <g id="axes_1">
+   <g id="patch_2">
+    <path d="M 39.155938 154.565016 
+L 329.315938 154.565016 
+L 329.315938 10.421016 
+L 39.155938 10.421016 
+z
+" style="fill: #ffffff"/>
+   </g>
+   <g id="matplotlib.axis_1">
+    <g id="xtick_1">
+     <g id="line2d_1">
+      <defs>
+       <path id="md86708b8d1" d="M 0 0 
+L 0 3.5 
+" style="stroke: #000000; stroke-width: 0.8"/>
+      </defs>
+      <g>
+       <use xlink:href="#md86708b8d1" x="52.345028" y="154.565016" style="stroke: #000000; stroke-width: 0.8"/>
+      </g>
+     </g>
+     <g id="text_1">
+      <text style="font-size: 9px; font-family: 'Arial'; text-anchor: middle" x="52.345028" y="168.007047" transform="rotate(-0 52.345028 168.007047)">10</text>
+     </g>
+    </g>
+    <g id="xtick_2">
+     <g id="line2d_2">
+      <g>
+       <use xlink:href="#md86708b8d1" x="157.314367" y="154.565016" style="stroke: #000000; stroke-width: 0.8"/>
+      </g>
+     </g>
+     <g id="text_2">
+      <text style="font-size: 9px; font-family: 'Arial'; text-anchor: middle" x="157.314367" y="168.007047" transform="rotate(-0 157.314367 168.007047)">25</text>
+     </g>
+    </g>
+    <g id="xtick_3">
+     <g id="line2d_3">
+      <g>
+       <use xlink:href="#md86708b8d1" x="236.720607" y="154.565016" style="stroke: #000000; stroke-width: 0.8"/>
+      </g>
+     </g>
+     <g id="text_3">
+      <text style="font-size: 9px; font-family: 'Arial'; text-anchor: middle" x="236.720607" y="168.007047" transform="rotate(-0 236.720607 168.007047)">50</text>
+     </g>
+    </g>
+    <g id="xtick_4">
+     <g id="line2d_4">
+      <g>
+       <use xlink:href="#md86708b8d1" x="316.126847" y="154.565016" style="stroke: #000000; stroke-width: 0.8"/>
+      </g>
+     </g>
+     <g id="text_4">
+      <text style="font-size: 9px; font-family: 'Arial'; text-anchor: middle" x="316.126847" y="168.007047" transform="rotate(-0 316.126847 168.007047)">100</text>
+     </g>
+    </g>
+    <g id="xtick_5">
+     <g id="line2d_5">
+      <defs>
+       <path id="m343744cd6b" d="M 0 0 
+L 0 2 
+" style="stroke: #000000; stroke-width: 0.6"/>
+      </defs>
+      <g>
+       <use xlink:href="#m343744cd6b" x="40.275034" y="154.565016" style="stroke: #000000; stroke-width: 0.6"/>
+      </g>
+     </g>
+    </g>
+    <g id="xtick_6">
+     <g id="line2d_6">
+      <g>
+       <use xlink:href="#m343744cd6b" x="131.751268" y="154.565016" style="stroke: #000000; stroke-width: 0.6"/>
+      </g>
+     </g>
+    </g>
+    <g id="xtick_7">
+     <g id="line2d_7">
+      <g>
+       <use xlink:href="#m343744cd6b" x="178.20094" y="154.565016" style="stroke: #000000; stroke-width: 0.6"/>
+      </g>
+     </g>
+    </g>
+    <g id="xtick_8">
+     <g id="line2d_8">
+      <g>
+       <use xlink:href="#m343744cd6b" x="211.157508" y="154.565016" style="stroke: #000000; stroke-width: 0.6"/>
+      </g>
+     </g>
+    </g>
+    <g id="xtick_9">
+     <g id="line2d_9">
+      <g>
+       <use xlink:href="#m343744cd6b" x="257.60718" y="154.565016" style="stroke: #000000; stroke-width: 0.6"/>
+      </g>
+     </g>
+    </g>
+    <g id="xtick_10">
+     <g id="line2d_10">
+      <g>
+       <use xlink:href="#m343744cd6b" x="275.266526" y="154.565016" style="stroke: #000000; stroke-width: 0.6"/>
+      </g>
+     </g>
+    </g>
+    <g id="xtick_11">
+     <g id="line2d_11">
+      <g>
+       <use xlink:href="#m343744cd6b" x="290.563747" y="154.565016" style="stroke: #000000; stroke-width: 0.6"/>
+      </g>
+     </g>
+    </g>
+    <g id="xtick_12">
+     <g id="line2d_12">
+      <g>
+       <use xlink:href="#m343744cd6b" x="304.056853" y="154.565016" style="stroke: #000000; stroke-width: 0.6"/>
+      </g>
+     </g>
+    </g>
+    <g id="text_5">
+     <text style="font-size: 9px; font-family: 'Arial'; text-anchor: middle" x="184.235938" y="180.347516" transform="rotate(-0 184.235938 180.347516)">Sampling steps</text>
+    </g>
+   </g>
+   <g id="matplotlib.axis_2">
+    <g id="ytick_1">
+     <g id="line2d_13">
+      <defs>
+       <path id="m6f08a38acd" d="M 0 0 
+L -3.5 0 
+" style="stroke: #000000; stroke-width: 0.8"/>
+      </defs>
+      <g>
+       <use xlink:href="#m6f08a38acd" x="39.155938" y="141.461016" style="stroke: #000000; stroke-width: 0.8"/>
+      </g>
+     </g>
+     <g id="text_6">
+      <text style="font-size: 9px; font-family: 'Arial'; text-anchor: end" x="32.155938" y="144.682031" transform="rotate(-0 32.155938 144.682031)">0.5</text>
+     </g>
+    </g>
+    <g id="ytick_2">
+     <g id="line2d_14">
+      <g>
+       <use xlink:href="#m6f08a38acd" x="39.155938" y="115.253016" style="stroke: #000000; stroke-width: 0.8"/>
+      </g>
+     </g>
+     <g id="text_7">
+      <text style="font-size: 9px; font-family: 'Arial'; text-anchor: end" x="32.155938" y="118.474031" transform="rotate(-0 32.155938 118.474031)">0.6</text>
+     </g>
+    </g>
+    <g id="ytick_3">
+     <g id="line2d_15">
+      <g>
+       <use xlink:href="#m6f08a38acd" x="39.155938" y="89.045016" style="stroke: #000000; stroke-width: 0.8"/>
+      </g>
+     </g>
+     <g id="text_8">
+      <text style="font-size: 9px; font-family: 'Arial'; text-anchor: end" x="32.155938" y="92.266031" transform="rotate(-0 32.155938 92.266031)">0.7</text>
+     </g>
+    </g>
+    <g id="ytick_4">
+     <g id="line2d_16">
+      <g>
+       <use xlink:href="#m6f08a38acd" x="39.155938" y="62.837016" style="stroke: #000000; stroke-width: 0.8"/>
+      </g>
+     </g>
+     <g id="text_9">
+      <text style="font-size: 9px; font-family: 'Arial'; text-anchor: end" x="32.155938" y="66.058031" transform="rotate(-0 32.155938 66.058031)">0.8</text>
+     </g>
+    </g>
+    <g id="ytick_5">
+     <g id="line2d_17">
+      <g>
+       <use xlink:href="#m6f08a38acd" x="39.155938" y="36.629016" style="stroke: #000000; stroke-width: 0.8"/>
+      </g>
+     </g>
+     <g id="text_10">
+      <text style="font-size: 9px; font-family: 'Arial'; text-anchor: end" x="32.155938" y="39.850031" transform="rotate(-0 32.155938 39.850031)">0.9</text>
+     </g>
+    </g>
+    <g id="ytick_6">
+     <g id="line2d_18">
+      <g>
+       <use xlink:href="#m6f08a38acd" x="39.155938" y="10.421016" style="stroke: #000000; stroke-width: 0.8"/>
+      </g>
+     </g>
+     <g id="text_11">
+      <text style="font-size: 9px; font-family: 'Arial'; text-anchor: end" x="32.155938" y="13.642031" transform="rotate(-0 32.155938 13.642031)">1.0</text>
+     </g>
+    </g>
+    <g id="text_12">
+     <text style="font-size: 9px; font-family: 'Arial'; text-anchor: middle" x="13.751719" y="82.493016" transform="rotate(-90 13.751719 82.493016)">C2ST AUC (lower is better)</text>
+    </g>
+   </g>
+   <g id="line2d_19">
+    <path d="M 52.345028 71.625184 
+L 157.314367 128.420989 
+L 236.720607 137.904899 
+L 316.126847 136.033131 
+" clip-path="url(#p5169e63bc4)" style="fill: none; stroke: #000000; stroke-width: 1.2; stroke-linecap: square"/>
+    <defs>
+     <path id="mc9486408d4" d="M 0 2.25 
+C 0.596707 2.25 1.169055 2.012926 1.59099 1.59099 
+C 2.012926 1.169055 2.25 0.596707 2.25 0 
+C 2.25 -0.596707 2.012926 -1.169055 1.59099 -1.59099 
+C 1.169055 -2.012926 0.596707 -2.25 0 -2.25 
+C -0.596707 -2.25 -1.169055 -2.012926 -1.59099 -1.59099 
+C -2.012926 -1.169055 -2.25 -0.596707 -2.25 0 
+C -2.25 0.596707 -2.012926 1.169055 -1.59099 1.59099 
+C -1.169055 2.012926 -0.596707 2.25 0 2.25 
+z
+" style="stroke: #000000"/>
+    </defs>
+    <g clip-path="url(#p5169e63bc4)">
+     <use xlink:href="#mc9486408d4" x="52.345028" y="71.625184" style="stroke: #000000"/>
+     <use xlink:href="#mc9486408d4" x="157.314367" y="128.420989" style="stroke: #000000"/>
+     <use xlink:href="#mc9486408d4" x="236.720607" y="137.904899" style="stroke: #000000"/>
+     <use xlink:href="#mc9486408d4" x="316.126847" y="136.033131" style="stroke: #000000"/>
+    </g>
+   </g>
+   <g id="line2d_20">
+    <path d="M 52.345028 24.847249 
+L 157.314367 76.446674 
+L 236.720607 113.11564 
+L 316.126847 127.382741 
+" clip-path="url(#p5169e63bc4)" style="fill: none; stroke-dasharray: 4.8,2.4; stroke-dashoffset: 0; stroke: #000000; stroke-width: 1.2"/>
+    <defs>
+     <path id="m54127904c6" d="M -2.25 2.25 
+L 2.25 2.25 
+L 2.25 -2.25 
+L -2.25 -2.25 
+z
+" style="stroke: #000000; stroke-linejoin: miter"/>
+    </defs>
+    <g clip-path="url(#p5169e63bc4)">
+     <use xlink:href="#m54127904c6" x="52.345028" y="24.847249" style="fill: #ffffff; stroke: #000000; stroke-linejoin: miter"/>
+     <use xlink:href="#m54127904c6" x="157.314367" y="76.446674" style="fill: #ffffff; stroke: #000000; stroke-linejoin: miter"/>
+     <use xlink:href="#m54127904c6" x="236.720607" y="113.11564" style="fill: #ffffff; stroke: #000000; stroke-linejoin: miter"/>
+     <use xlink:href="#m54127904c6" x="316.126847" y="127.382741" style="fill: #ffffff; stroke: #000000; stroke-linejoin: miter"/>
+    </g>
+   </g>
+   <g id="line2d_21">
+    <path d="M 39.155938 141.461016 
+L 329.315938 141.461016 
+" clip-path="url(#p5169e63bc4)" style="fill: none; stroke-dasharray: 0.8,1.32; stroke-dashoffset: 0; stroke: #737373; stroke-width: 0.8"/>
+   </g>
+   <g id="patch_3">
+    <path d="M 39.155938 154.565016 
+L 39.155938 10.421016 
+" style="fill: none; stroke: #000000; stroke-width: 0.8; stroke-linejoin: miter; stroke-linecap: square"/>
+   </g>
+   <g id="patch_4">
+    <path d="M 39.155937 154.565016 
+L 329.315937 154.565016 
+" style="fill: none; stroke: #000000; stroke-width: 0.8; stroke-linejoin: miter; stroke-linecap: square"/>
+   </g>
+   <g id="text_13">
+    <text style="font-size: 7px; font-family: 'Arial'; text-anchor: middle" x="52.345028" y="83.625184" transform="rotate(-0 52.345028 83.625184)">0.766</text>
+   </g>
+   <g id="text_14">
+    <text style="font-size: 7px; font-family: 'Arial'; text-anchor: middle" x="157.314367" y="140.420989" transform="rotate(-0 157.314367 140.420989)">0.550</text>
+   </g>
+   <g id="text_15">
+    <text style="font-size: 7px; font-family: 'Arial'; text-anchor: middle" x="236.720607" y="149.904899" transform="rotate(-0 236.720607 149.904899)">0.514</text>
+   </g>
+   <g id="text_16">
+    <text style="font-size: 7px; font-family: 'Arial'; text-anchor: middle" x="316.126847" y="148.033131" transform="rotate(-0 316.126847 148.033131)">0.521</text>
+   </g>
+   <g id="text_17">
+    <text style="font-size: 7px; font-family: 'Arial'; text-anchor: middle" x="52.345028" y="18.847249" transform="rotate(-0 52.345028 18.847249)">0.945</text>
+   </g>
+   <g id="text_18">
+    <text style="font-size: 7px; font-family: 'Arial'; text-anchor: middle" x="157.314367" y="70.446674" transform="rotate(-0 157.314367 70.446674)">0.748</text>
+   </g>
+   <g id="text_19">
+    <text style="font-size: 7px; font-family: 'Arial'; text-anchor: middle" x="236.720607" y="107.11564" transform="rotate(-0 236.720607 107.11564)">0.608</text>
+   </g>
+   <g id="text_20">
+    <text style="font-size: 7px; font-family: 'Arial'; text-anchor: middle" x="316.126847" y="121.382741" transform="rotate(-0 316.126847 121.382741)">0.554</text>
+   </g>
+   <g id="legend_1">
+    <g id="line2d_22">
+     <path d="M 189.880938 20.644766 
+L 197.880938 20.644766 
+L 205.880938 20.644766 
+" style="fill: none; stroke: #000000; stroke-width: 1.2; stroke-linecap: square"/>
+     <g>
+      <use xlink:href="#mc9486408d4" x="197.880938" y="20.644766" style="stroke: #000000"/>
+     </g>
+    </g>
+    <g id="text_21">
+     <text style="font-size: 8px; font-family: 'Arial'; text-anchor: start" x="212.280938" y="23.444766" transform="rotate(-0 212.280938 23.444766)">Shared schedule (ρ = 7, k = 1)</text>
+    </g>
+    <g id="line2d_23">
+     <path d="M 189.880938 32.054766 
+L 197.880938 32.054766 
+L 205.880938 32.054766 
+" style="fill: none; stroke-dasharray: 4.8,2.4; stroke-dashoffset: 0; stroke: #000000; stroke-width: 1.2"/>
+     <g>
+      <use xlink:href="#m54127904c6" x="197.880938" y="32.054766" style="fill: #ffffff; stroke: #000000; stroke-linejoin: miter"/>
+     </g>
+    </g>
+    <g id="text_22">
+     <text style="font-size: 8px; font-family: 'Arial'; text-anchor: start" x="212.280938" y="34.854766" transform="rotate(-0 212.280938 34.854766)">Learned per-column schedules</text>
+    </g>
+   </g>
+  </g>
+ </g>
+ <defs>
+  <clipPath id="p5169e63bc4">
+   <rect x="39.155938" y="10.421016" width="290.16" height="144.144"/>
+  </clipPath>
+ </defs>
+</svg>
+
+<figcaption><b>Figure 2.</b> C2ST AUC against the number of sampling steps for the two schedule arms (seed 0, 20,000 validation rows per point, γ = 0.1). Lower is better; the dotted line is the ideal 0.5.</figcaption></figure>
+<p>The shared schedule also wins on trend error at 50 steps (0.0259 vs 0.0292) and reaches near-final quality at 25 steps, where the learned one needs 100. A likely cause is that the learned parameters ran into their bounds: 7 of 9 numeric ρ<sub>j</sub> ended between 19.6 and 19.9 (cap 20), num_medications at 1.0 (floor) and number_diagnoses at 3.1. All categorical k<sub>j</sub> ended between 0.50 and 0.77 (floor 0.5). Our REINFORCE estimator for k<sub>j</sub> and the EDM loss weighting for ρ<sub>j</sub> may push toward extremes rather than toward better samples; we did not check how the official code trains these parameters.</p>
+<p>Sampler churn γ (learned schedule, 50 steps) matters less:</p>
+<div class="wrap"><table style="max-width:120mm">
+<thead><tr><th>γ</th><th class="n">Shape ↑</th><th class="n">Trend error ↓</th><th class="n">C2ST → 0.5</th></tr></thead>
+<tbody>
+<tr><td>0.0</td><td class="n">0.9884</td><td class="n">0.0295</td><td class="n"><b>0.581</b></td></tr>
+<tr><td>0.1 (selected)</td><td class="n"><b>0.9892</b></td><td class="n"><b>0.0292</b></td><td class="n">0.608</td></tr>
+<tr><td>0.3</td><td class="n">0.9835</td><td class="n">0.0394</td><td class="n">0.675</td></tr>
+</tbody>
+<caption><b>Table 2.</b> Effect of sampler churn γ.</caption>
+</table></div>
+<p>γ = 0.1 was picked on shape + trend as planned, but the deterministic sampler is better on C2ST. Selecting on C2ST, or using the shared schedule, would likely improve the main results further.</p>
+
+<h2>7. Extension: CFG imputation and membership leakage</h2>
+<p>CFG imputation of readmitted does not reveal who was in the training set: no attack setting exceeds AUC 0.509, against 0.70 for the official-code run. For each of 20,235 training patients (members) and 20,235 test patients (non-members) we hid readmitted, imputed it 20 times from the other 36 columns at guidance weight ω ∈ {0, 0.3, 0.6, 1, 2, 4}, and scored each patient by how often the imputation matched the true label.</p>
+<figure><svg xmlns:xlink="http://www.w3.org/1999/xlink" width="408.375312pt" height="182.471047pt" viewBox="0 0 408.375312 182.471047" xmlns="http://www.w3.org/2000/svg" version="1.1">
+ <metadata>
+  <rdf:RDF xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:cc="http://creativecommons.org/ns#" xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+   <cc:Work>
+    <dc:type rdf:resource="http://purl.org/dc/dcmitype/StillImage"/>
+    <dc:date>2026-11-27T16:21:31.220917</dc:date>
+    <dc:format>image/svg+xml</dc:format>
+    <dc:creator>
+     <cc:Agent>
+      <dc:title>Matplotlib v3.10.0, https://matplotlib.org/</dc:title>
+     </cc:Agent>
+    </dc:creator>
+   </cc:Work>
+  </rdf:RDF>
+ </metadata>
+ <defs>
+  <style type="text/css">*{stroke-linejoin: round; stroke-linecap: butt}</style>
+ </defs>
+ <g id="figure_1">
+  <g id="patch_1">
+   <path d="M 0 182.471047 
+L 408.375312 182.471047 
+L 408.375312 0 
+L 0 0 
+z
+" style="fill: #ffffff"/>
+  </g>
+  <g id="axes_1">
+   <g id="patch_2">
+    <path d="M 44.055313 156.888 
+L 401.175313 156.888 
+L 401.175313 7.2 
+L 44.055313 7.2 
+z
+" style="fill: #ffffff"/>
+   </g>
+   <g id="patch_3">
+    <path d="M 60.28804 338.940973 
+L 96.104022 338.940973 
+L 96.104022 134.637081 
+L 60.28804 134.637081 
+z
+" clip-path="url(#pd4850b0faa)" style="stroke: #000000; stroke-width: 0.8; stroke-linejoin: miter"/>
+   </g>
+   <g id="patch_4">
+    <path d="M 118.055752 338.940973 
+L 153.871734 338.940973 
+L 153.871734 135.548686 
+L 118.055752 135.548686 
+z
+" clip-path="url(#pd4850b0faa)" style="stroke: #000000; stroke-width: 0.8; stroke-linejoin: miter"/>
+   </g>
+   <g id="patch_5">
+    <path d="M 175.823465 338.940973 
+L 211.639447 338.940973 
+L 211.639447 134.645371 
+L 175.823465 134.645371 
+z
+" clip-path="url(#pd4850b0faa)" style="stroke: #000000; stroke-width: 0.8; stroke-linejoin: miter"/>
+   </g>
+   <g id="patch_6">
+    <path d="M 233.591178 338.940973 
+L 269.40716 338.940973 
+L 269.40716 128.973211 
+L 233.591178 128.973211 
+z
+" clip-path="url(#pd4850b0faa)" style="fill: #bfbfbf; stroke: #000000; stroke-width: 0.8; stroke-linejoin: miter"/>
+   </g>
+   <g id="patch_7">
+    <path d="M 291.358891 338.940973 
+L 327.174873 338.940973 
+L 327.174873 23.787049 
+L 291.358891 23.787049 
+z
+" clip-path="url(#pd4850b0faa)" style="fill: #bfbfbf; stroke: #000000; stroke-width: 0.8; stroke-linejoin: miter"/>
+   </g>
+   <g id="patch_8">
+    <path d="M 349.126603 338.940973 
+L 384.942585 338.940973 
+L 384.942585 55.747459 
+L 349.126603 55.747459 
+z
+" clip-path="url(#pd4850b0faa)" style="fill: url(#h2b12835974); stroke: #000000; stroke-width: 0.8; stroke-linejoin: miter"/>
+   </g>
+   <g id="matplotlib.axis_1">
+    <g id="xtick_1">
+     <g id="line2d_1"/>
+     <g id="text_1">
+      <text style="font-size: 7.5px; font-family: 'Arial'" transform="translate(59.025328 165.756359)">DCR attack</text>
+      <text style="font-size: 7.5px; font-family: 'Arial'" transform="translate(49.226695 173.689016)">on synthetic rows</text>
+     </g>
+    </g>
+    <g id="xtick_2">
+     <g id="line2d_2"/>
+     <g id="text_2">
+      <text style="font-size: 7.5px; font-family: 'Arial'" transform="translate(109.706126 165.847766)">CFG imputation</text>
+      <text style="font-size: 7.5px; font-family: 'Arial'" transform="translate(126.676634 173.780422)">ω = 0</text>
+     </g>
+    </g>
+    <g id="xtick_3">
+     <g id="line2d_3"/>
+     <g id="text_3">
+      <text style="font-size: 7.5px; font-family: 'Arial'" transform="translate(167.473839 165.847766)">CFG imputation</text>
+      <text style="font-size: 7.5px; font-family: 'Arial'" transform="translate(184.444347 173.780422)">ω = 4</text>
+     </g>
+    </g>
+    <g id="xtick_4">
+     <g id="line2d_4"/>
+     <g id="text_4">
+      <text style="font-size: 7.5px; font-family: 'Arial'" transform="translate(235.244677 165.756359)">Classifier,</text>
+      <text style="font-size: 7.5px; font-family: 'Arial'" transform="translate(240.240966 173.689016)">default</text>
+     </g>
+    </g>
+    <g id="xtick_5">
+     <g id="line2d_5"/>
+     <g id="text_5">
+      <text style="font-size: 7.5px; font-family: 'Arial'" transform="translate(293.012389 165.756359)">Classifier,</text>
+      <text style="font-size: 7.5px; font-family: 'Arial'" transform="translate(292.594616 173.689016)">over-fitted</text>
+     </g>
+    </g>
+    <g id="xtick_6">
+     <g id="line2d_6"/>
+     <g id="text_6">
+      <text style="font-size: 7.5px; font-family: 'Arial'" transform="translate(345.425219 165.756359)">Official code,</text>
+      <text style="font-size: 7.5px; font-family: 'Arial'" transform="translate(348.790258 173.689016)">CFG ω = 0</text>
+     </g>
+    </g>
+   </g>
+   <g id="matplotlib.axis_2">
+    <g id="ytick_1">
+     <g id="line2d_7">
+      <defs>
+       <path id="m6e90af625a" d="M 0 0 
+L -3.5 0 
+" style="stroke: #000000; stroke-width: 0.8"/>
+      </defs>
+      <g>
+       <use xlink:href="#m6e90af625a" x="44.055313" y="156.888" style="stroke: #000000; stroke-width: 0.8"/>
+      </g>
+     </g>
+     <g id="text_7">
+      <text style="font-size: 9px; font-family: 'Arial'; text-anchor: end" x="37.055313" y="160.109016" transform="rotate(-0 37.055313 160.109016)">0.45</text>
+     </g>
+    </g>
+    <g id="ytick_2">
+     <g id="line2d_8">
+      <g>
+       <use xlink:href="#m6e90af625a" x="44.055313" y="136.659892" style="stroke: #000000; stroke-width: 0.8"/>
+      </g>
+     </g>
+     <g id="text_8">
+      <text style="font-size: 9px; font-family: 'Arial'; text-anchor: end" x="37.055313" y="139.880908" transform="rotate(-0 37.055313 139.880908)">0.50</text>
+     </g>
+    </g>
+    <g id="ytick_3">
+     <g id="line2d_9">
+      <g>
+       <use xlink:href="#m6e90af625a" x="44.055313" y="116.431784" style="stroke: #000000; stroke-width: 0.8"/>
+      </g>
+     </g>
+     <g id="text_9">
+      <text style="font-size: 9px; font-family: 'Arial'; text-anchor: end" x="37.055313" y="119.652799" transform="rotate(-0 37.055313 119.652799)">0.55</text>
+     </g>
+    </g>
+    <g id="ytick_4">
+     <g id="line2d_10">
+      <g>
+       <use xlink:href="#m6e90af625a" x="44.055313" y="96.203676" style="stroke: #000000; stroke-width: 0.8"/>
+      </g>
+     </g>
+     <g id="text_10">
+      <text style="font-size: 9px; font-family: 'Arial'; text-anchor: end" x="37.055313" y="99.424691" transform="rotate(-0 37.055313 99.424691)">0.60</text>
+     </g>
+    </g>
+    <g id="ytick_5">
+     <g id="line2d_11">
+      <g>
+       <use xlink:href="#m6e90af625a" x="44.055313" y="75.975568" style="stroke: #000000; stroke-width: 0.8"/>
+      </g>
+     </g>
+     <g id="text_11">
+      <text style="font-size: 9px; font-family: 'Arial'; text-anchor: end" x="37.055313" y="79.196583" transform="rotate(-0 37.055313 79.196583)">0.65</text>
+     </g>
+    </g>
+    <g id="ytick_6">
+     <g id="line2d_12">
+      <g>
+       <use xlink:href="#m6e90af625a" x="44.055313" y="55.747459" style="stroke: #000000; stroke-width: 0.8"/>
+      </g>
+     </g>
+     <g id="text_12">
+      <text style="font-size: 9px; font-family: 'Arial'; text-anchor: end" x="37.055313" y="58.968475" transform="rotate(-0 37.055313 58.968475)">0.70</text>
+     </g>
+    </g>
+    <g id="ytick_7">
+     <g id="line2d_13">
+      <g>
+       <use xlink:href="#m6e90af625a" x="44.055313" y="35.519351" style="stroke: #000000; stroke-width: 0.8"/>
+      </g>
+     </g>
+     <g id="text_13">
+      <text style="font-size: 9px; font-family: 'Arial'; text-anchor: end" x="37.055313" y="38.740367" transform="rotate(-0 37.055313 38.740367)">0.75</text>
+     </g>
+    </g>
+    <g id="ytick_8">
+     <g id="line2d_14">
+      <g>
+       <use xlink:href="#m6e90af625a" x="44.055313" y="15.291243" style="stroke: #000000; stroke-width: 0.8"/>
+      </g>
+     </g>
+     <g id="text_14">
+      <text style="font-size: 9px; font-family: 'Arial'; text-anchor: end" x="37.055313" y="18.512259" transform="rotate(-0 37.055313 18.512259)">0.80</text>
+     </g>
+    </g>
+    <g id="text_15">
+     <text style="font-size: 9px; font-family: 'Arial'; text-anchor: middle" x="13.751719" y="82.044" transform="rotate(-90 13.751719 82.044)">Membership-attack AUC</text>
+    </g>
+   </g>
+   <g id="line2d_15">
+    <path d="M 44.055313 136.659892 
+L 401.175313 136.659892 
+" clip-path="url(#pd4850b0faa)" style="fill: none; stroke-dasharray: 3.2,2.4; stroke-dashoffset: 0; stroke: #000000; stroke-width: 0.8"/>
+   </g>
+   <g id="patch_9">
+    <path d="M 44.055313 156.888 
+L 44.055313 7.2 
+" style="fill: none; stroke: #000000; stroke-width: 0.8; stroke-linejoin: miter; stroke-linecap: square"/>
+   </g>
+   <g id="patch_10">
+    <path d="M 44.055313 156.888 
+L 401.175313 156.888 
+" style="fill: none; stroke: #000000; stroke-width: 0.8; stroke-linejoin: miter; stroke-linecap: square"/>
+   </g>
+   <g id="text_16">
+    <text style="font-size: 8px; font-family: 'Arial'; text-anchor: middle" x="78.196031" y="130.619708" transform="rotate(-0 78.196031 130.619708)">0.505</text>
+   </g>
+   <g id="text_17">
+    <text style="font-size: 8px; font-family: 'Arial'; text-anchor: middle" x="135.963743" y="131.531313" transform="rotate(-0 135.963743 131.531313)">0.503</text>
+   </g>
+   <g id="text_18">
+    <text style="font-size: 8px; font-family: 'Arial'; text-anchor: middle" x="193.731456" y="130.627998" transform="rotate(-0 193.731456 130.627998)">0.505</text>
+   </g>
+   <g id="text_19">
+    <text style="font-size: 8px; font-family: 'Arial'; text-anchor: middle" x="251.499169" y="124.955838" transform="rotate(-0 251.499169 124.955838)">0.519</text>
+   </g>
+   <g id="text_20">
+    <text style="font-size: 8px; font-family: 'Arial'; text-anchor: middle" x="309.266882" y="19.769676" transform="rotate(-0 309.266882 19.769676)">0.78</text>
+   </g>
+   <g id="text_21">
+    <text style="font-size: 8px; font-family: 'Arial'; text-anchor: middle" x="367.034594" y="51.730086" transform="rotate(-0 367.034594 51.730086)">0.70</text>
+   </g>
+  </g>
+ </g>
+ <defs>
+  <clipPath id="pd4850b0faa">
+   <rect x="44.055313" y="7.2" width="357.12" height="149.688"/>
+  </clipPath>
+ </defs>
+ <defs>
+  <pattern id="h2b12835974" patternUnits="userSpaceOnUse" x="0" y="0" width="72" height="72">
+   <rect x="0" y="0" width="73" height="73" fill="#ffffff"/>
+   <path d="M -36 36 
+L 36 -36 
+M -33 39 
+L 39 -33 
+M -30 42 
+L 42 -30 
+M -27 45 
+L 45 -27 
+M -24 48 
+L 48 -24 
+M -21 51 
+L 51 -21 
+M -18 54 
+L 54 -18 
+M -15 57 
+L 57 -15 
+M -12 60 
+L 60 -12 
+M -9 63 
+L 63 -9 
+M -6 66 
+L 66 -6 
+M -3 69 
+L 69 -3 
+M 0 72 
+L 72 0 
+M 3 75 
+L 75 3 
+M 6 78 
+L 78 6 
+M 9 81 
+L 81 9 
+M 12 84 
+L 84 12 
+M 15 87 
+L 87 15 
+M 18 90 
+L 90 18 
+M 21 93 
+L 93 21 
+M 24 96 
+L 96 24 
+M 27 99 
+L 99 27 
+M 30 102 
+L 102 30 
+M 33 105 
+L 105 33 
+M 36 108 
+L 108 36 
+" style="fill: #000000; stroke: #000000; stroke-width: 0.6; stroke-linecap: butt; stroke-linejoin: miter"/>
+  </pattern>
+ </defs>
+</svg>
+
+<figcaption><b>Figure 3.</b> Membership-attack AUC; the dashed line at 0.5 means the attacker is only guessing. Black bars: our model, with CFG values averaged over 3 seeds. Grey bars: reference classifiers trained directly on real data. Hatched bar: the official-code run from our earlier Direction 1 report.</figcaption></figure>
+<p><b>Imputation quality.</b> Guidance helps: imputation AUC on non-members rises from 0.647 at ω = 0 to 0.680 at ω = 4 (members 0.654 to 0.690), still below a classifier trained directly on real data (0.700 on the test split).</p>
+<p><b>Leakage.</b> The member-minus-non-member AUC gap is 0.004 to 0.014. Its 95% bootstrap interval excludes zero for ω ≥ 1 in most seeds, so a small leak is statistically detectable. It is not practically useful: the true-positive rate at 1% false-positive rate is 0.010 or less, no better than guessing.</p>
+<figure class="narrow"><svg xmlns:xlink="http://www.w3.org/1999/xlink" width="346.310469pt" height="183.897734pt" viewBox="0 0 346.310469 183.897734" xmlns="http://www.w3.org/2000/svg" version="1.1">
+ <metadata>
+  <rdf:RDF xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:cc="http://creativecommons.org/ns#" xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+   <cc:Work>
+    <dc:type rdf:resource="http://purl.org/dc/dcmitype/StillImage"/>
+    <dc:date>2026-11-27T16:21:31.284067</dc:date>
+    <dc:format>image/svg+xml</dc:format>
+    <dc:creator>
+     <cc:Agent>
+      <dc:title>Matplotlib v3.10.0, https://matplotlib.org/</dc:title>
+     </cc:Agent>
+    </dc:creator>
+   </cc:Work>
+  </rdf:RDF>
+ </metadata>
+ <defs>
+  <style type="text/css">*{stroke-linejoin: round; stroke-linecap: butt}</style>
+ </defs>
+ <g id="figure_1">
+  <g id="patch_1">
+   <path d="M 0 183.897734 
+L 346.310469 183.897734 
+L 346.310469 0 
+L 0 0 
+z
+" style="fill: #ffffff"/>
+  </g>
+  <g id="axes_1">
+   <g id="patch_2">
+    <path d="M 48.950469 149.021016 
+L 339.110469 149.021016 
+L 339.110469 10.421016 
+L 48.950469 10.421016 
+z
+" style="fill: #ffffff"/>
+   </g>
+   <g id="matplotlib.axis_1">
+    <g id="xtick_1">
+     <g id="line2d_1">
+      <defs>
+       <path id="m84062d7919" d="M 0 0 
+L 0 3.5 
+" style="stroke: #000000; stroke-width: 0.8"/>
+      </defs>
+      <g>
+       <use xlink:href="#m84062d7919" x="62.13956" y="149.021016" style="stroke: #000000; stroke-width: 0.8"/>
+      </g>
+     </g>
+     <g id="text_1">
+      <text style="font-size: 9px; font-family: 'Arial'; text-anchor: middle" x="62.13956" y="162.463047" transform="rotate(-0 62.13956 162.463047)">25%</text>
+     </g>
+    </g>
+    <g id="xtick_2">
+     <g id="line2d_2">
+      <g>
+       <use xlink:href="#m84062d7919" x="150.066832" y="149.021016" style="stroke: #000000; stroke-width: 0.8"/>
+      </g>
+     </g>
+     <g id="text_2">
+      <text style="font-size: 9px; font-family: 'Arial'; text-anchor: middle" x="150.066832" y="162.463047" transform="rotate(-0 150.066832 162.463047)">50%</text>
+     </g>
+    </g>
+    <g id="xtick_3">
+     <g id="line2d_3">
+      <g>
+       <use xlink:href="#m84062d7919" x="237.994105" y="149.021016" style="stroke: #000000; stroke-width: 0.8"/>
+      </g>
+     </g>
+     <g id="text_3">
+      <text style="font-size: 9px; font-family: 'Arial'; text-anchor: middle" x="237.994105" y="162.463047" transform="rotate(-0 237.994105 162.463047)">75%</text>
+     </g>
+    </g>
+    <g id="xtick_4">
+     <g id="line2d_4">
+      <g>
+       <use xlink:href="#m84062d7919" x="325.921378" y="149.021016" style="stroke: #000000; stroke-width: 0.8"/>
+      </g>
+     </g>
+     <g id="text_4">
+      <text style="font-size: 9px; font-family: 'Arial'; text-anchor: middle" x="325.921378" y="162.463047" transform="rotate(-0 325.921378 162.463047)">100%</text>
+     </g>
+    </g>
+    <g id="text_5">
+     <text style="font-size: 9px; font-family: 'Arial'; text-anchor: middle" x="194.030469" y="174.803516" transform="rotate(-0 194.030469 174.803516)">Share of training completed</text>
+    </g>
+   </g>
+   <g id="matplotlib.axis_2">
+    <g id="ytick_1">
+     <g id="line2d_5">
+      <defs>
+       <path id="maa8b0fe1d0" d="M 0 0 
+L -3.5 0 
+" style="stroke: #000000; stroke-width: 0.8"/>
+      </defs>
+      <g>
+       <use xlink:href="#maa8b0fe1d0" x="48.950469" y="149.021016" style="stroke: #000000; stroke-width: 0.8"/>
+      </g>
+     </g>
+     <g id="text_6">
+      <text style="font-size: 9px; font-family: 'Arial'; text-anchor: end" x="41.950469" y="152.242031" transform="rotate(-0 41.950469 152.242031)">0.495</text>
+     </g>
+    </g>
+    <g id="ytick_2">
+     <g id="line2d_6">
+      <g>
+       <use xlink:href="#maa8b0fe1d0" x="48.950469" y="114.371016" style="stroke: #000000; stroke-width: 0.8"/>
+      </g>
+     </g>
+     <g id="text_7">
+      <text style="font-size: 9px; font-family: 'Arial'; text-anchor: end" x="41.950469" y="117.592031" transform="rotate(-0 41.950469 117.592031)">0.500</text>
+     </g>
+    </g>
+    <g id="ytick_3">
+     <g id="line2d_7">
+      <g>
+       <use xlink:href="#maa8b0fe1d0" x="48.950469" y="79.721016" style="stroke: #000000; stroke-width: 0.8"/>
+      </g>
+     </g>
+     <g id="text_8">
+      <text style="font-size: 9px; font-family: 'Arial'; text-anchor: end" x="41.950469" y="82.942031" transform="rotate(-0 41.950469 82.942031)">0.505</text>
+     </g>
+    </g>
+    <g id="ytick_4">
+     <g id="line2d_8">
+      <g>
+       <use xlink:href="#maa8b0fe1d0" x="48.950469" y="45.071016" style="stroke: #000000; stroke-width: 0.8"/>
+      </g>
+     </g>
+     <g id="text_9">
+      <text style="font-size: 9px; font-family: 'Arial'; text-anchor: end" x="41.950469" y="48.292031" transform="rotate(-0 41.950469 48.292031)">0.510</text>
+     </g>
+    </g>
+    <g id="ytick_5">
+     <g id="line2d_9">
+      <g>
+       <use xlink:href="#maa8b0fe1d0" x="48.950469" y="10.421016" style="stroke: #000000; stroke-width: 0.8"/>
+      </g>
+     </g>
+     <g id="text_10">
+      <text style="font-size: 9px; font-family: 'Arial'; text-anchor: end" x="41.950469" y="13.642031" transform="rotate(-0 41.950469 13.642031)">0.515</text>
+     </g>
+    </g>
+    <g id="text_11">
+     <text style="font-size: 9px; font-family: 'Arial'; text-anchor: middle" x="13.642031" y="79.721016" transform="rotate(-90 13.642031 79.721016)">Attack AUC</text>
+    </g>
+   </g>
+   <g id="line2d_10">
+    <path d="M 62.13956 113.395217 
+L 150.066832 101.495284 
+L 237.994105 68.992357 
+L 325.921378 54.661572 
+" clip-path="url(#pe1cb775a43)" style="fill: none; stroke: #000000; stroke-width: 1.1; stroke-linecap: square"/>
+    <defs>
+     <path id="m76735ab793" d="M 0 2.25 
+C 0.596707 2.25 1.169055 2.012926 1.59099 1.59099 
+C 2.012926 1.169055 2.25 0.596707 2.25 0 
+C 2.25 -0.596707 2.012926 -1.169055 1.59099 -1.59099 
+C 1.169055 -2.012926 0.596707 -2.25 0 -2.25 
+C -0.596707 -2.25 -1.169055 -2.012926 -1.59099 -1.59099 
+C -2.012926 -1.169055 -2.25 -0.596707 -2.25 0 
+C -2.25 0.596707 -2.012926 1.169055 -1.59099 1.59099 
+C -1.169055 2.012926 -0.596707 2.25 0 2.25 
+z
+" style="stroke: #000000"/>
+    </defs>
+    <g clip-path="url(#pe1cb775a43)">
+     <use xlink:href="#m76735ab793" x="62.13956" y="113.395217" style="fill: #ffffff; stroke: #000000"/>
+     <use xlink:href="#m76735ab793" x="150.066832" y="101.495284" style="fill: #ffffff; stroke: #000000"/>
+     <use xlink:href="#m76735ab793" x="237.994105" y="68.992357" style="fill: #ffffff; stroke: #000000"/>
+     <use xlink:href="#m76735ab793" x="325.921378" y="54.661572" style="fill: #ffffff; stroke: #000000"/>
+    </g>
+   </g>
+   <g id="line2d_11">
+    <path d="M 62.13956 96.151814 
+L 150.066832 70.726595 
+L 237.994105 99.741438 
+L 325.921378 54.212579 
+" clip-path="url(#pe1cb775a43)" style="fill: none; stroke-dasharray: 4.4,2.2; stroke-dashoffset: 0; stroke: #000000; stroke-width: 1.1"/>
+    <defs>
+     <path id="m62110be26c" d="M -2.25 2.25 
+L 2.25 2.25 
+L 2.25 -2.25 
+L -2.25 -2.25 
+z
+" style="stroke: #000000; stroke-linejoin: miter"/>
+    </defs>
+    <g clip-path="url(#pe1cb775a43)">
+     <use xlink:href="#m62110be26c" x="62.13956" y="96.151814" style="fill: #ffffff; stroke: #000000; stroke-linejoin: miter"/>
+     <use xlink:href="#m62110be26c" x="150.066832" y="70.726595" style="fill: #ffffff; stroke: #000000; stroke-linejoin: miter"/>
+     <use xlink:href="#m62110be26c" x="237.994105" y="99.741438" style="fill: #ffffff; stroke: #000000; stroke-linejoin: miter"/>
+     <use xlink:href="#m62110be26c" x="325.921378" y="54.212579" style="fill: #ffffff; stroke: #000000; stroke-linejoin: miter"/>
+    </g>
+   </g>
+   <g id="line2d_12">
+    <path d="M 62.13956 95.352263 
+L 150.066832 81.670659 
+L 237.994105 90.36557 
+L 325.921378 74.638344 
+" clip-path="url(#pe1cb775a43)" style="fill: none; stroke-dasharray: 1.1,1.815; stroke-dashoffset: 0; stroke: #000000; stroke-width: 1.1"/>
+    <defs>
+     <path id="mddcabb3211" d="M 0 -2.25 
+L -2.25 2.25 
+L 2.25 2.25 
+z
+" style="stroke: #000000; stroke-linejoin: miter"/>
+    </defs>
+    <g clip-path="url(#pe1cb775a43)">
+     <use xlink:href="#mddcabb3211" x="62.13956" y="95.352263" style="fill: #ffffff; stroke: #000000; stroke-linejoin: miter"/>
+     <use xlink:href="#mddcabb3211" x="150.066832" y="81.670659" style="fill: #ffffff; stroke: #000000; stroke-linejoin: miter"/>
+     <use xlink:href="#mddcabb3211" x="237.994105" y="90.36557" style="fill: #ffffff; stroke: #000000; stroke-linejoin: miter"/>
+     <use xlink:href="#mddcabb3211" x="325.921378" y="74.638344" style="fill: #ffffff; stroke: #000000; stroke-linejoin: miter"/>
+    </g>
+   </g>
+   <g id="line2d_13">
+    <path d="M 48.950469 114.371016 
+L 339.110469 114.371016 
+" clip-path="url(#pe1cb775a43)" style="fill: none; stroke-dasharray: 0.8,1.32; stroke-dashoffset: 0; stroke: #737373; stroke-width: 0.8"/>
+   </g>
+   <g id="patch_3">
+    <path d="M 48.950469 149.021016 
+L 48.950469 10.421016 
+" style="fill: none; stroke: #000000; stroke-width: 0.8; stroke-linejoin: miter; stroke-linecap: square"/>
+   </g>
+   <g id="patch_4">
+    <path d="M 48.950469 149.021016 
+L 339.110469 149.021016 
+" style="fill: none; stroke: #000000; stroke-width: 0.8; stroke-linejoin: miter; stroke-linecap: square"/>
+   </g>
+   <g id="legend_1">
+    <g id="line2d_14">
+     <path d="M 56.150469 20.547266 
+L 64.150469 20.547266 
+L 72.150469 20.547266 
+" style="fill: none; stroke: #000000; stroke-width: 1.1; stroke-linecap: square"/>
+     <g>
+      <use xlink:href="#m76735ab793" x="64.150469" y="20.547266" style="fill: #ffffff; stroke: #000000"/>
+     </g>
+    </g>
+    <g id="text_12">
+     <text style="font-size: 8px; font-family: 'Arial'; text-anchor: start" x="78.550469" y="23.347266" transform="rotate(-0 78.550469 23.347266)">ω = 0</text>
+    </g>
+    <g id="line2d_15">
+     <path d="M 114.362969 20.547266 
+L 122.362969 20.547266 
+L 130.362969 20.547266 
+" style="fill: none; stroke-dasharray: 4.4,2.2; stroke-dashoffset: 0; stroke: #000000; stroke-width: 1.1"/>
+     <g>
+      <use xlink:href="#m62110be26c" x="122.362969" y="20.547266" style="fill: #ffffff; stroke: #000000; stroke-linejoin: miter"/>
+     </g>
+    </g>
+    <g id="text_13">
+     <text style="font-size: 8px; font-family: 'Arial'; text-anchor: start" x="136.762969" y="23.347266" transform="rotate(-0 136.762969 23.347266)">ω = 0.6</text>
+    </g>
+    <g id="line2d_16">
+     <path d="M 179.246719 20.547266 
+L 187.246719 20.547266 
+L 195.246719 20.547266 
+" style="fill: none; stroke-dasharray: 1.1,1.815; stroke-dashoffset: 0; stroke: #000000; stroke-width: 1.1"/>
+     <g>
+      <use xlink:href="#mddcabb3211" x="187.246719" y="20.547266" style="fill: #ffffff; stroke: #000000; stroke-linejoin: miter"/>
+     </g>
+    </g>
+    <g id="text_14">
+     <text style="font-size: 8px; font-family: 'Arial'; text-anchor: start" x="201.646719" y="23.347266" transform="rotate(-0 201.646719 23.347266)">ω = 4</text>
+    </g>
+   </g>
+  </g>
+ </g>
+ <defs>
+  <clipPath id="pe1cb775a43">
+   <rect x="48.950469" y="10.421016" width="290.16" height="138.6"/>
+  </clipPath>
+ </defs>
+</svg>
+
+<figcaption><b>Figure 4.</b> Attack AUC on seed-0 EMA snapshots as training progresses, for three guidance weights.</figcaption></figure>
+<p><b>Training length.</b> On seed-0 EMA snapshots, the attack AUC at ω = 0 goes from 0.500 at 25% of training to 0.509 at 100% (95% interval 0.503 to 0.513). Leakage grows slowly with training, consistent with early-stage memorisation.</p>
+<p><b>Against the official code.</b> The official run (8,000 epochs) imputed members almost perfectly (AUC 0.97 vs 0.63 for non-members). Our model memorises far less (0.654 vs 0.647), so the leak the official run found does not appear. Our over-fitted reference classifier is also more over-fitted than the official run's (0.779 vs 0.61), so the reference points differ between the two studies.</p>
+
+<h2>8. Proposal vs delivered</h2>
+<p>Every committed item in the proposal was delivered, and two of the three optional extensions were done. The biggest change is that we built the model ourselves instead of running the official code.</p>
+<div class="wrap"><table>
+<thead><tr><th style="width:34%">Proposal item</th><th style="width:18%">Status</th><th>What was delivered</th></tr></thead>
+<tbody>
+<tr><td>Pipeline: data prep, split, readmission classifier</td><td>Done</td><td>Rebuilt from the UCI file; stratified 60/20/20 split; gradient-boosting utility classifier</td></tr>
+<tr><td>Baselines: CTGAN and TVAE on the same split</td><td>Done</td><td><code>ctgan</code> library, 150 epochs each</td></tr>
+<tr><td>Evaluation: fidelity, utility, privacy (DCR)</td><td>Done</td><td>Shape, trend, C2ST, α/β; utility AUC and accuracy plus parity gaps; DCR share and DCR attack</td></tr>
+<tr><td>Ablation: per-column vs shared schedule, sampling steps</td><td>Done</td><td>2 schedules × 4 step counts, plus a γ sweep</td></tr>
+<tr><td>Extension: own diffusion core in PyTorch</td><td>Done; became the main model</td><td>Full TabDiff written from the paper</td></tr>
+<tr><td>Extension: CFG missing-value imputation</td><td>Done</td><td>Imputation of readmitted with 6 guidance weights, plus a membership-leakage study</td></tr>
+<tr><td>Extension: second medical dataset</td><td>Not done</td><td>Breast Cancer Wisconsin fallback not needed</td></tr>
+</tbody></table></div>
+<p>Deviations from the proposal:</p>
+<ol>
+  <li><b>Model code.</b> The proposal planned to use the official TabDiff code; we used our own implementation for all results. Official-code numbers appear only as a reference from the earlier Direction 1 run.</li>
+  <li><b>Training budget.</b> 30,000 iterations at batch 4,096 (about 2,000 epochs) vs the paper's 8,000 epochs. We compare with the paper only qualitatively.</li>
+  <li><b>Our own estimators.</b> The k<sub>j</sub> gradient uses our REINFORCE estimator, and the loss weighting follows the paper's text, not its code.</li>
+  <li><b>Our own metrics.</b> α-precision and β-recall approximate the published metric; tree-based evaluators use ordinal-coded categoricals.</li>
+  <li><b>One dataset</b>, as the proposal allowed. The UCI dataset licence still has to be confirmed and cited.</li>
+</ol>
+
+<h2>9. Code review, limitations and future work</h2>
+<p>A review of <code>tabdiff.py</code> and <code>tabdiff_modal.py</code> found no error that changes the FULL-run results. It found four issues; the first three would affect a re-run.</p>
+<div class="wrap"><table>
+<thead><tr><th style="width:19%">Issue</th><th style="width:22%">Where</th><th>Effect</th><th style="width:20%">Fix</th></tr></thead>
+<tbody>
+<tr><td>Reloaded baselines lose the category "None"</td><td><code>tabdiff.py</code> line 544, <code>pd.read_csv(path, dtype=…)</code></td><td>With <code>REUSE_CKPT=True</code> and saved CSVs, pandas reads "None" in max_glu_serum and A1Cresult as missing, which corrupts CTGAN/TVAE scores. The FULL run trained baselines fresh, so it is unaffected.</td><td>Add <code>keep_default_na=False</code></td></tr>
+<tr><td>Stale checkpoints</td><td><code>get_or_train</code>, path <code>{tag}_{PRESET}.pt</code></td><td>Changing a hyperparameter inside a preset silently reuses the old checkpoint</td><td>Put a hash of the preset settings in the file name</td></tr>
+<tr><td>Unpinned dependencies</td><td><code>tabdiff_modal.py</code>, <code>pip_install("torch", …)</code></td><td>A later rebuild can pull different versions, so results are not exactly reproducible</td><td>Pin versions (the FULL run used torch 2.15.0+cu132)</td></tr>
+<tr><td>Wrong archive path printed</td><td>Last cell</td><td>Prints <code>tabdiff_output_FULL.zip</code>; the file is <code>TabDiff_output_FULL.zip</code></td><td>Print the path <code>make_archive</code> returns</td></tr>
+</tbody>
+<caption><b>Table 3.</b> Issues found in code review.</caption>
+</table></div>
+<h3>Limitations</h3>
+<ul>
+  <li>The ablation and training-length study use one seed; the main results use three.</li>
+  <li>Privacy metrics sit at chance for every generator, so they cannot rank the models. Stronger attacks (shadow models, likelihood-based attacks) would be needed.</li>
+  <li>There is no formal privacy guarantee such as differential privacy.</li>
+  <li>TabDiff over-disperses num_medications (std 10.99 vs 8.10 real, column score 0.944), its weakest column.</li>
+  <li>Official-code comparison numbers are copied from the earlier Direction 1 summary and are approximate.</li>
+</ul>
+<h3>Future work</h3>
+<ol>
+  <li>Rerun the main comparison with the shared schedule and γ = 0, which the ablation suggests will improve C2ST.</li>
+  <li>Widen or regularise the ρ<sub>j</sub> and k<sub>j</sub> ranges, and try a lower-variance gradient for k<sub>j</sub>, to see whether learned schedules can beat the shared one.</li>
+  <li>Add the Breast Cancer Wisconsin dataset as a second medical table.</li>
+  <li>Add a differentially private training variant and measure the fidelity cost.</li>
+</ol>
+
+<h2>10. Conclusion</h2>
+<p>A from-scratch TabDiff answers the proposal's three questions in its favour on this dataset. Its synthetic diabetes records are the most faithful of the three generators (C2ST 0.596 vs 0.973 and 0.999). They keep 98.1% of real-data utility, and they show no sign of copying patients. CFG imputation built on the same model does not leak membership in any practical sense at our training budget. The one design choice that did not hold up is the per-column learned schedule: a single shared schedule did better, and we recommend it for this table until the learned version is fixed.</p>
+<p><b>Own work vs external code.</b> We wrote the data processing, split, TabDiff model, training loop, samplers, CFG imputation, all metrics, the ablations and the leakage analysis. External code: <code>ctgan</code> (CTGAN, TVAE), PyTorch, scikit-learn, SciPy, pandas and Matplotlib. The official TabDiff repository was not used.</p>
+<p><b>Reproducing.</b> <code>modal run --detach tabdiff_modal.py --preset FULL</code> runs <code>tabdiff.py</code> on an A100-40GB (about 4 hours in total) and writes every CSV and figure cited here to <code>TabDiff_output_FULL.zip</code>. <code>PRESET=QUICK</code> runs a dry run in minutes.</p>
+
+<h2>References</h2>
+<ol>
+  <li>J. Shi, M. Xu, H. Hua, H. Zhang, S. Ermon, J. Leskovec. TabDiff: a Mixed-type Diffusion Model for Tabular Data Generation. International Conference on Learning Representations (ICLR), 2025. <br>Proceedings: <a href="https://proceedings.iclr.cc/paper_files/paper/2025/hash/5c882988ce5fac487974ee4f415b96a9-Abstract-Conference.html">https:/<wbr>/<wbr>proceedings.iclr.cc/<wbr>paper_files/<wbr>paper/<wbr>2025/<wbr>hash/<wbr>5c882988ce5fac487974ee4f415b96a9-Abstract-Conference.html</a><br>arXiv: <a href="https://arxiv.org/abs/2410.20626">https://arxiv.org/abs/2410.20626</a></li>
+  <li>L. Xu, M. Skoularidou, A. Cuesta-Infante, K. Veeramachaneni. Modeling Tabular Data using Conditional GAN (CTGAN, TVAE). NeurIPS 2019.</li>
+  <li>A. Alaa, B. van Breugel, E. Saveliev, M. van der Schaar. How Faithful is your Synthetic Data? Sample-level Metrics for Evaluating and Auditing Generative Models. ICML 2022.</li>
+  <li>T. Karras, M. Aittala, T. Aila, S. Laine. Elucidating the Design Space of Diffusion-Based Generative Models (EDM). NeurIPS 2022.</li>
+  <li>J. Ho, T. Salimans. Classifier-Free Diffusion Guidance. NeurIPS 2021 Workshop.</li>
+  <li>B. Strack et al. Impact of HbA1c Measurement on Hospital Readmission Rates. BioMed Research International, 2014. UCI Diabetes 130-US Hospitals dataset: archive.ics.uci.edu/dataset/296.</li>
+</ol>
+
+</body>
+</html>
