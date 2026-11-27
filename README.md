@@ -32,16 +32,15 @@ The full write-up is in [`report/TabDiff_Report.pdf`](report/TabDiff_Report.pdf)
 | [`tabdiff_modal.py`](tabdiff_modal.py) | Runs `tabdiff.py` on an A100 GPU through [Modal](https://modal.com) |
 | [`report/`](report/) | Final report (PDF and HTML) |
 | [`results/`](results/) | Result tables (CSV) and figures from the FULL run |
-| [`ui/`](ui/) | TabDiff Patient Lab: an interactive page that runs the trained model in the browser |
+| [`ui/`](ui/) | TabDiff Patient Lab: a React + Vite app that runs the trained model in the browser |
 | [`GenAI proposal.pdf`](GenAI%20proposal.pdf) | Original project proposal |
 
 ## Try the interactive lab
 
 Download or clone the repository, then do one of the following:
 
-- **Double-click `ui/TabDiff-Lab-standalone.html`.** Everything is packed into this one file, so it works in any browser.
-- **On Windows, double-click `ui/run.bat`.** It opens the folder version at http://localhost:8000.
-- **Anywhere with Python:** run `cd ui` then `python -m http.server 8000`, and open http://localhost:8000.
+- **Double-click `ui/TabDiff-Lab-standalone.html`.** Everything is packed into this one file, so it works in any browser without Node.js.
+- **Run the React app** (needs [Node.js](https://nodejs.org) 18+): `cd ui`, then `npm install`, then `npm run dev`, and open http://localhost:5173. On Windows, `ui/run.bat` does this for you.
 
 In the lab you can:
 

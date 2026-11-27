@@ -1,7 +1,16 @@
 @echo off
-rem Starts a small local web server for the TabDiff Patient Lab and opens it in your browser.
+rem TabDiff Patient Lab: starts the React dev server if Node.js is installed,
+rem otherwise opens the single-file version in your browser.
 cd /d "%~dp0"
-echo Starting TabDiff Patient Lab at http://localhost:8000
-echo Keep this window open while you use the page. Close it to stop.
-start "" http://localhost:8000/
-python -m http.server 8000
+where npm >nul 2>nul
+if errorlevel 1 (
+  echo Node.js is not installed, so opening the single-file version instead.
+  start "" "TabDiff-Lab-standalone.html"
+  exit /b
+)
+if not exist node_modules (
+  echo Installing dependencies, first time only...
+  call npm install
+)
+echo Starting TabDiff Patient Lab. Keep this window open; close it to stop.
+call npm run dev -- --open

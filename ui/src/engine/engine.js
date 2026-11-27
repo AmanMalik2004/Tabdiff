@@ -1,5 +1,5 @@
 /* TabDiff inference engine: a plain-JavaScript port of the trained denoiser, sampler and CFG imputer in tabdiff.py. */
-(function (root) {
+const TabDiffEngine = (function () {
   "use strict";
   const TMIN = 1e-3;
 
@@ -269,5 +269,8 @@
     const visit = n => { const nd = tr[n]; if (nd[4]) { m[n] = nd[5]; cnt[n] = nd[7] || 1; return; } visit(nd[2]); visit(nd[3]); cnt[n] = cnt[nd[2]] + cnt[nd[3]]; m[n] = (m[nd[2]] * cnt[nd[2]] + m[nd[3]] * cnt[nd[3]]) / cnt[n]; };
     visit(0); meanCache.set(tr, m); return m; }
 
-  root.TabDiffEngine = { loadModel, sample, impute, predict, net, headLogits, sigma, maskProb, qtForward, qtInverse, decodeNum, gbmProb, gbmContrib };
-})(typeof window !== "undefined" ? window : globalThis);
+  return { loadModel, sample, impute, predict, net, headLogits, sigma, maskProb, qtForward, qtInverse, decodeNum, gbmProb, gbmContrib };
+})();
+
+export default TabDiffEngine;
+

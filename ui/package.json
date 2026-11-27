@@ -1,0 +1,21 @@
+{
+  "name": "tabdiff-patient-lab",
+  "private": true,
+  "version": "1.0.0",
+  "description": "Interactive React app for the TabDiff synthetic patient data project. Runs the trained diffusion model in the browser.",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview",
+    "build:standalone": "vite build && node scripts/build-standalone.mjs"
+  },
+  "dependencies": {
+    "react": "18.3.1",
+    "react-dom": "18.3.1"
+  },
+  "devDependencies": {
+    "@vitejs/plugin-react": "4.3.4",
+    "vite": "5.4.11"
+  }
+}

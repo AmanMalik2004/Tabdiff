@@ -1,59 +1,63 @@
 # TabDiff Patient Lab
 
-An interactive page for our TabDiff project (AI4009 Generative AI). It lets you:
+A React app for our TabDiff project (AI4009 Generative AI). It lets you:
 
 - predict whether a diabetes patient will be readmitted,
 - watch the trained diffusion model generate a patient from noise,
 - see how diffusion works step by step,
 - browse our results and play "Real or fake?".
 
-The trained model runs entirely in your browser. Nothing is uploaded anywhere.
+The trained model runs entirely in your browser, in a Web Worker. Nothing is uploaded anywhere.
 
 ## Quickest way: open one file
 
-Double-click **`TabDiff-Lab-standalone.html`**. It opens in your browser and everything works.
+Double-click **`TabDiff-Lab-standalone.html`**. You only need a browser (Chrome, Edge or Firefox), not Node.js.
 It is about 7 MB because the model is packed inside it, so it can take a few seconds to open.
+This is the file to send to friends.
 
-This is the file to send to friends: they only need a browser (Chrome, Edge or Firefox).
+## Running the React app
 
-## Running the folder version
+You need [Node.js](https://nodejs.org) 18 or newer.
 
-`index.html` loads the model files next to it, and browsers block that when you just double-click the file.
-So run it through a small local web server:
-
-**Windows:** double-click `run.bat`. It opens http://localhost:8000 in your browser.
-Keep the black window open while you use the page.
-
-**Any system with Python:**
-
-```
-cd path/to/tabdiff/ui
-python -m http.server 8000
+```bash
+cd ui
+npm install        # first time only
+npm run dev        # starts the app at http://localhost:5173
 ```
 
-Then open http://localhost:8000 in your browser.
+On Windows you can also double-click `run.bat`. It runs those commands for you, or opens the single-file version if Node.js is not installed.
 
-## Putting it online
+| Command | What it does |
+| --- | --- |
+| `npm run dev` | Development server with hot reload |
+| `npm run build` | Production build in `dist/` (a static site you can host anywhere) |
+| `npm run preview` | Serves the production build locally |
+| `npm run build:standalone` | Production build, then packs it into `TabDiff-Lab-standalone.html` |
 
-The folder is a plain static website, so any static host works:
+## Project layout
 
-- **Netlify Drop** (app.netlify.com/drop): drag the `ui` folder onto the page and you get a public link.
-- **GitHub Pages**: push the `ui` folder to a repository and turn on Pages in its settings.
+| Path | What it is |
+| --- | --- |
+| `src/App.jsx` | App shell: header, tabs and hash routing (`#predict`, `#generate`, …) |
+| `src/pages/` | One component per page: Home, Predict, Generate, HowItWorks, Fidelity, Schedules, Privacy, Game |
+| `src/components/` | Shared pieces: SVG line and bar charts, the patient cell grid, tooltip and segmented control |
+| `src/engine/engine.js` | TabDiff ported to JavaScript: the denoiser, sampler and guided imputation |
+| `src/engine/worker.js` | Web Worker that runs the engine and streams every denoising step to the UI |
+| `src/lib/` | Data loading, the worker client, labels and formatting |
+| `src/styles.css` | Theme (light and dark) and layout |
+| `public/data/` | Trained weights and results, loaded at runtime (see below) |
+| `scripts/build-standalone.mjs` | Builds the single-file version |
 
-## Files
+### Data files (`public/data/`)
 
 | File | What it is |
 | --- | --- |
-| `index.html` | The page |
-| `live.js` | Predict, Generate and How it works tabs |
-| `engine.js` | TabDiff ported to JavaScript (runs the model) |
-| `model_learned.json` | Trained TabDiff weights (main model) |
+| `model_learned.json` | Trained TabDiff weights (main model, fp16) |
 | `model_y.json` | Small helper model used when TabDiff fills in "Readmitted" |
 | `gbm.json` | The two readmission classifiers (trained on real and on fake patients) |
-| `meta.json` | Column names, value lists and sample patients |
-| `TabDiff-Lab-standalone.html` | Everything above in one file |
-| `run.bat` | Starts the local server on Windows |
+| `meta.json` | Column names, value lists, quantile transforms and sample patients |
+| `results.json` | Results of the FULL run shown on the Results and game pages |
 
-Fonts load from Google Fonts when you are online; offline, the page falls back to system fonts.
+Fonts load from Google Fonts when you are online; offline, the app falls back to system fonts.
 
 This is a course demo, not a clinical tool.
