@@ -26,7 +26,7 @@ The full write-up is in [`report/TabDiff_Report.pdf`](report/TabDiff_Report.pdf)
 
 ## Second experiment: does the official TabDiff imputer leak?
 
-Using the official TabDiff code, we asked whether its fill-in tool behaves differently for patients it was trained on. It does: the membership attack scores 0.70 (0.5 means no leak), while the usual check on synthetic data scores 0.51. See [`DIRECTION1_RESULTS.md`](DIRECTION1_RESULTS.md) for the full method and results, and [`TabDiff/experiments/cfg_leakage/`](TabDiff/experiments/cfg_leakage/) for the code.
+Using the official TabDiff code, we asked whether its fill-in tool behaves differently for patients it was trained on. It does: the membership attack scores 0.70 (0.5 means no leak), while the usual check on synthetic data scores 0.51. The method and results are summarised in Section 7 of the report. The code for this experiment is kept in a separate group repository.
 
 ## Repository layout
 
@@ -40,8 +40,6 @@ Using the official TabDiff code, we asked whether its fill-in tool behaves diffe
 | [`results/`](results/) | Result tables (CSV) and figures from the FULL run |
 | [`ui/`](ui/) | TabDiff Patient Lab: a React + Vite app that runs the trained model in the browser |
 | [`Research Paper (TabDiff).pdf`](Research%20Paper%20%28TabDiff%29.pdf) | The research paper we followed (ICLR 2025) |
-| [`TabDiff/`](TabDiff/) | Official TabDiff code (MIT licence) with our changes and the leakage experiment |
-| [`DIRECTION1_RESULTS.md`](DIRECTION1_RESULTS.md), [`figures/direction1/`](figures/direction1/) | Write-up and figures of the official-code experiment |
 | [`GenAI proposal.pdf`](GenAI%20proposal.pdf) | Original project proposal |
 
 ## Try the interactive lab
