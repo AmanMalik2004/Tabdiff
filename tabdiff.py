@@ -1,18 +1,9 @@
-#!/usr/bin/env python
-# coding: utf-8
-
-# In[70]:
-
 import matplotlib; matplotlib.use("Agg")
 
-# In[71]:
-
-
-# ---- 1a. Installs and imports -------------------------------------------------------------
 import subprocess, sys, os, time, math, json, copy, random, warnings, zipfile, urllib.request, io
 def _pip(*a): subprocess.run([sys.executable, "-m", "pip", "install", "-q", *a], check=False)
 try:
-    import ctgan  # baselines only
+    import ctgan
 except Exception:
     _pip("ctgan")
 
@@ -33,14 +24,10 @@ print("device:", DEV, "| torch", torch.__version__)
 if DEV == "cpu":
     print("WARNING: no GPU found. Use Runtime > Change runtime type > GPU, or only run PRESET='QUICK'.")
 
-# In[72]:
-
-
-# ---- 1b. Configuration (edit PRESET only) ----------------------------------------------------
-PRESET = os.environ.get("PRESET", "QUICK")          # "QUICK" = dry run | "STANDARD" = main run | "FULL" = final run
-USE_FAKE_DATA = False     # True = synthetic stand-in with the UCI schema (only for debugging without internet)
-REUSE_CKPT = True         # reuse saved checkpoints if the runtime is still alive
-OUT = "tabdiff_outputs"   # to survive Colab disconnects: mount Drive and set OUT="/content/drive/MyDrive/tabdiff_outputs"
+PRESET = os.environ.get("PRESET", "QUICK")
+USE_FAKE_DATA = False
+REUSE_CKPT = True
+OUT = "tabdiff_outputs"
 
 PRESETS = {
  "QUICK": dict(subsample=12000, d=48,  layers=2, heads=4, bs=512,  iters=400,   y_iters=200,  steps=10, gammas=[0.0, 0.2],
@@ -64,15 +51,8 @@ def set_seed(s):
         pass
 print("preset:", PRESET, {k: v for k, v in P.items() if k in ["d", "layers", "iters", "bs", "seeds", "steps"]})
 
-# ## 2. Data: UCI Diabetes 130-US Hospitals
-# We rebuild the 37-column table described in the proposal (9 numeric, 27 categorical, binary target `readmitted`) from the public UCI file, with a stratified 60/20/20 train/validation/test split (`random_state=42`). **You do not need the TabDiff repository or its data files.** Identifier-like and mostly-missing columns are dropped; age is ordinal-encoded as numeric; `?` becomes its own category; target = readmitted at all (`<30` or `>30`) vs not. The validation split is used only for sampler selection and ablations; the test split is used only for final reporting.
-
-# In[73]:
-
-
-# ---- 2a. Load raw data ------------------------------------------------------------------------
 UCI_URL = "https://archive.ics.uci.edu/static/public/296/diabetes+130-us+hospitals+for+years+1999-2008.zip"
-LOCAL_CSV = "diabetic_data.csv"   # if the download fails: upload the UCI file here (left panel > Files)
+LOCAL_CSV = "diabetic_data.csv"
 
 NUM = ["num_lab_procedures", "num_medications", "number_outpatient", "number_emergency", "number_inpatient",
        "age", "time_in_hospital", "num_procedures", "number_diagnoses"]
@@ -85,7 +65,6 @@ MED_ALL = ["metformin", "repaglinide", "nateglinide", "chlorpropamide", "glimepi
 TARGET = "readmitted"
 
 def make_fake_raw(n=6000, seed=0):
-    """Stand-in with the UCI schema, only for debugging without internet."""
     r = np.random.default_rng(seed); d = {}
     d["race"] = r.choice(["Caucasian", "AfricanAmerican", "Hispanic", "?"], n, p=[.7, .2, .05, .05])
     d["gender"] = r.choice(["Female", "Male"], n)
@@ -135,13 +114,9 @@ def load_raw():
 raw = load_raw()
 print("raw shape:", raw.shape)
 
-# In[74]:
-
-
-# ---- 2b. Process to the 37-column table ----------------------------------------------------------
 def process_raw(raw):
     df = raw.copy()
-    meds = sorted(MED_ALL, key=lambda c: -int((df[c].astype(str) != "No").sum()))[:15]   # 15 most-used medication columns
+    meds = sorted(MED_ALL, key=lambda c: -int((df[c].astype(str) != "No").sum()))[:15]
     cat_feats = CAT_BASE + meds + ["change", "diabetesMed"]
     df["age"] = df["age"].astype(str).map(lambda a: int(a.split("-")[0].strip("[ ")) // 10)
     for c in NUM:
@@ -158,12 +133,11 @@ if not USE_FAKE_DATA:
     assert data.shape[0] == 101766, data.shape
 if P["subsample"] and P["subsample"] < len(data):
     data = data.sample(P["subsample"], random_state=0).reset_index(drop=True)
-YCOL = CAT.index(TARGET)      # target = last categorical column
+YCOL = CAT.index(TARGET)
 print("table:", data.shape, "| numeric:", len(NUM), "| categorical incl. target:", len(CAT))
 print("positive rate:", round((data[TARGET] == "1").mean(), 4))
 print("largest cardinalities:", data[CAT].nunique().sort_values(ascending=False).head(4).to_dict())
 
-# stratified 60/20/20 split (random_state=42)
 y_all = data[TARGET].values
 idx = np.arange(len(data))
 i_trv, i_te = train_test_split(idx, test_size=0.2, stratify=y_all, random_state=42)
@@ -171,12 +145,6 @@ i_tr, i_va = train_test_split(i_trv, test_size=0.25, stratify=y_all[i_trv], rand
 train_df, val_df, test_df = [data.iloc[i].reset_index(drop=True) for i in (i_tr, i_va, i_te)]
 print("train/val/test:", len(train_df), len(val_df), len(test_df))
 data.to_csv(f"{OUT}/processed_37cols.csv", index=False)
-
-# ## 3. Preprocessing
-# Numeric columns go through a quantile transform to a standard normal (fit on train only, as in the paper); categorical columns become integer codes (most frequent category = code 0) with one extra "mask" index per column. Unseen categories in validation/test rows are flagged and excluded from the leakage analysis.
-
-# In[75]:
-
 
 class TabPrep:
     def __init__(self, num, cat):
@@ -215,7 +183,7 @@ class TabPrep:
             v = np.array(self.vocab[c], dtype=object)
             out[c] = v[np.clip(np.asarray(xc)[:, j], 0, len(v) - 1)]
         return out[self.num + self.cat]
-    def ordinal(self, df):   # for tree models / two-sample tests
+    def ordinal(self, df):
         o = df[self.num].copy().astype(float)
         for c in self.cat:
             o[c] = df[c].astype(str).map(self.idx[c]).fillna(-1).astype(float)
@@ -226,30 +194,15 @@ class TabPrep:
 prep = TabPrep(NUM, CAT).fit(train_df)
 Xn_tr, Xc_tr, _ = prep.transform(train_df)
 print("cardinalities (top 5):", sorted(prep.cards, reverse=True)[:5], "| total one-hot width:", sum(prep.cards))
-# round-trip check
 rt = prep.inverse(*prep.transform(train_df.head(500))[:2])
 print("round-trip exact match, numeric:", float((rt[NUM].values == train_df.head(500)[NUM].values).mean()),
       "| categorical:", float((rt[CAT].values == train_df.head(500)[CAT].values).mean()))
-
-# ## 4. Our TabDiff implementation
-# Design (all written by us from the paper's description):
-# 
-# - **Joint continuous-time diffusion** over t in (0, 1]: numeric columns use EDM-style Gaussian noise (variance-exploding, Karras preconditioning); categorical columns use **masked (absorbing-state) diffusion**.
-# - **Feature-wise learnable schedules.** Numeric column j has a power-mean schedule `sigma_j(t) = (smin^(1/rho_j) + t (smax^(1/rho_j) - smin^(1/rho_j)))^rho_j` with learnable `rho_j`. Categorical column j has mask probability `m_j(t) = t^(k_j)` with learnable `k_j`; its ELBO weight is `k_j / t`. `rho_j` is trained by reparameterisation; because the mask is a discrete sample, `k_j` is trained with an unbiased score-function (REINFORCE) estimator with a batch-mean baseline. The "shared" variant uses one fixed `rho = 7`, `k = 1` for every column.
-# - **Transformer denoiser.** One token per column (linear tokenizer for numeric, embedding for categorical, plus a column embedding), pre-norm transformer blocks with adaptive-LayerNorm time conditioning (adaLN-Zero), one output head per column. Numeric tokens also receive the EDM noise-level feature `log(sigma_j)/4`.
-# - **Training:** AdamW, warm-up + cosine learning rate, EMA of weights, fp16 autocast on GPU, categorical loss weight annealed from 1 to 0.1 (so numeric precision dominates late in training without freezing the categorical heads).
-# - **Mixed-type stochastic sampler:** Heun second-order steps for numerics, ancestral unmasking for categoricals, plus a "churn" step that re-injects Gaussian noise into numerics and **re-masks** already revealed categoricals (controlled by `gamma`; `gamma = 0` is deterministic).
-# - **Classifier-free guidance for imputation.** A conditional model (all columns, target masked) and an unconditional target-only model; guided log-probabilities `(1 + w) log p_cond - w log p_uncond`. Known columns are re-noised to the current level at every step ("x_t" conditioning).
-
-# In[76]:
-
 
 TMIN = 1e-3
 
 def _logit(p): return math.log(p / (1 - p))
 
 class Schedules(nn.Module):
-    """Feature-wise noise schedules. learn=False gives fixed (shared) schedules."""
     def __init__(self, n_num, n_cat, learn=True, rho0=7.0, k0=1.0, smin=0.002, smax=80.0,
                  rho_rng=(1.0, 20.0), k_rng=(0.5, 4.0)):
         super().__init__()
@@ -263,10 +216,10 @@ class Schedules(nn.Module):
         self.k_raw = nn.Parameter(raw(k0_, k_rng), requires_grad=self.learn)
     def rho(self): lo, hi = self.rho_rng; return lo + (hi - lo) * torch.sigmoid(self.rho_raw)
     def k(self): lo, hi = self.k_rng; return lo + (hi - lo) * torch.sigmoid(self.k_raw)
-    def sigma(self, t):                      # [B] -> [B, n_num]
+    def sigma(self, t):
         r = self.rho()[None]; a = self.smin ** (1.0 / r); b = self.smax ** (1.0 / r)
         return (a + t[:, None] * (b - a)) ** r
-    def mask_prob(self, t):                  # [B] -> [B, n_cat]
+    def mask_prob(self, t):
         return t[:, None] ** self.k()[None]
 
 def tembed(t, d):
@@ -298,7 +251,7 @@ class Denoiser(nn.Module):
         self.n_num, self.cards, n_cat = n_num, list(cards), len(cards)
         self.num_w = nn.Parameter(torch.randn(n_num, d) * 0.02); self.num_b = nn.Parameter(torch.zeros(n_num, d))
         self.num_u = nn.Parameter(torch.randn(n_num, d) * 0.02)
-        self.emb = nn.ModuleList([nn.Embedding(K + 1, d) for K in self.cards])      # +1 = mask token
+        self.emb = nn.ModuleList([nn.Embedding(K + 1, d) for K in self.cards])
         self.col_emb = nn.Parameter(torch.randn(n_num + n_cat, d) * 0.02)
         self.d = d
         self.t_mlp = nn.Sequential(nn.Linear(d, d), nn.SiLU(), nn.Linear(d, d))
@@ -359,7 +312,7 @@ class TabDiff(nn.Module):
             mpc = mp.clamp(1e-6, 1 - 1e-6)
             logq = torch.where(mask, mpc.log(), (1 - mpc).log())
             sur = (wc * base.detach()).mean() + ((reward - reward.mean(0, keepdim=True)) * logq).mean()
-            l_cat = l_net + (sur - sur.detach())        # value unchanged; adds the schedule gradient only
+            l_cat = l_net + (sur - sur.detach())
         return l_num + lam_cat * l_cat, l_num.detach(), l_net.detach()
 
     def _unmask(self, xc, logits, p_un):
@@ -377,7 +330,7 @@ class TabDiff(nn.Module):
         xc = self.mask_id[None].repeat(n, 1)
         for i in range(steps):
             t, s = ts[i], ts[i + 1]; tt = ones * t; ss = ones * s
-            if gamma > 0 and i > 0:                                  # mixed-type churn: add noise + re-mask
+            if gamma > 0 and i > 0:
                 tth = ones * torch.clamp(t * (1 + gamma), max=1.0)
                 if self.n_num:
                     add = (self.sched.sigma(tth) ** 2 - self.sched.sigma(tt) ** 2).clamp(min=0).sqrt()
@@ -404,7 +357,6 @@ class TabDiff(nn.Module):
 
     @torch.no_grad()
     def impute(self, xn0, xc0, ycol, steps=50, w=0.0, ymodel=None):
-        """Impute categorical column `ycol` given all other (clean) columns, with optional classifier-free guidance."""
         m, dev = xn0.shape[0], xn0.device
         ts = torch.linspace(1.0, TMIN, steps + 1, device=dev); Ky = self.cards[ycol]
         yc = torch.full((m,), Ky, dtype=torch.long, device=dev)
@@ -429,12 +381,6 @@ class TabDiff(nn.Module):
 
 n_params = sum(p.numel() for p in TabDiff(len(NUM), prep.cards, d=P["d"], layers=P["layers"], heads=P["heads"]).parameters())
 print(f"TabDiff (ours): {n_params/1e6:.2f} M parameters")
-
-# ## 5. Training
-# Both schedule variants are trained on the **real training split only**. The main model uses per-column learnable schedules; the ablation arm uses one shared fixed schedule. A small target-only model is trained for classifier-free guidance. Checkpoints are saved in `tabdiff_outputs/ckpt/`.
-
-# In[77]:
-
 
 def fit(model, xn, xc, iters, bs, lr=5e-4, tag="model", snap_fracs=(), ema_decay=0.999, lam_end=0.1, warm=200):
     model.to(DEV).train(); model.amp = AMP
@@ -500,15 +446,10 @@ for seed in P["seeds"]:
                                   build=yb, bs=P["bs"])
     runs[seed] = dict(model=ema, hist=hist, snaps=snaps, ymodel=yema)
 
-# ablation arm: one shared, fixed schedule for all columns (same seed, same budget)
 shared_model, shared_hist, _ = get_or_train(f"tabdiff_shared_s{P['seeds'][0]}", "shared", P["seeds"][0], xn_tr, xc_tr, P["iters"])
 main_seed = P["seeds"][0]; main = runs[main_seed]["model"]
 print("done training.")
 
-# In[78]:
-
-
-# training curves + learned schedules
 fig, ax = plt.subplots(1, 3, figsize=(15, 3.8))
 sm = lambda a, w=max(1, P["iters"] // 100): np.convolve(a, np.ones(w) / w, mode="valid")
 ax[0].plot(sm(runs[main_seed]["hist"][:, 1]), label="numeric loss"); ax[0].set_yscale("log"); ax[0].set_title("Numeric loss (per-column model)")
@@ -520,12 +461,6 @@ ax[2].set_title("Learned rho per numeric column (dashed = shared init 7)")
 plt.tight_layout(); plt.savefig(f"{OUT}/figures/training_and_schedules.png", dpi=150); plt.show()
 print("learned k per categorical column (min/median/max):", k.min().round(2), np.median(k).round(2), k.max().round(2))
 print("target column k:", float(k[YCOL]))
-
-# ## 6. Baselines: CTGAN and TVAE (same split)
-# These two come from the `ctgan` library (Xu et al., 2019); they are trained on exactly the same real training split. Epoch counts are set by the preset.
-
-# In[2]:
-
 
 def fix_numeric(df):
     df = df.copy()
@@ -550,14 +485,6 @@ try:
         print(f"{kind}: {ep} epochs, {(time.time()-t0)/60:.1f} min")
 except Exception as e:
     print("WARNING: baselines skipped ->", repr(e))
-
-# ## 7. Evaluation metrics (all written by us)
-# - **Fidelity.** *Shape*: 1 - KS statistic (numeric) / 1 - total variation (categorical), averaged over columns. *Trend error*: pairwise column dependence, `1 - mean score` (numeric pairs: 1 - |Pearson difference|/2; other pairs: 1 - total variation between contingency tables, numeric columns binned in 10 quantile bins). *C2ST AUC*: a gradient-boosting classifier tries to tell real from synthetic rows (0.5 is ideal). *Alpha-precision / beta-recall*: our approximation of Alaa et al. (2022) in a one-class (Deep-SVDD) embedding; integrated deviation from the ideal curves, 1 is best. These are our own re-implementations, so absolute values are not numerically identical to published toolkits.
-# - **Utility.** Train a readmission classifier on synthetic data, test on the real test split (AUC, accuracy), plus demographic-parity gaps by gender and race. The real-train row is the upper bound.
-# - **Privacy.** Distance to closest record (Gower distance, mixed types): `dcr_share` = share of synthetic rows closer to a training row than to a holdout test row (0.5 is ideal; above 0.5 suggests memorisation); `dcr_mia_auc` = AUC of a membership attack that scores a row by its distance to the synthetic data (0.5 is ideal).
-
-# In[ ]:
-
 
 def col_shape(real, syn):
     s = []
@@ -585,11 +512,11 @@ def trend(real, syn, max_rows=20000, seed=0):
     p, sc = len(NUM) + len(CAT), []
     for i in range(p):
         for j in range(i + 1, p):
-            if j < len(NUM):                      # numeric-numeric: Pearson
+            if j < len(NUM):
                 a = np.corrcoef(r[NUM[i]].values, r[NUM[j]].values)[0, 1]; b = np.corrcoef(s[NUM[i]].values, s[NUM[j]].values)[0, 1]
                 a = 0.0 if np.isnan(a) else a; b = 0.0 if np.isnan(b) else b
                 sc.append(1 - abs(a - b) / 2)
-            else:                                 # contingency similarity
+            else:
                 Kb = K[j]
                 tr = np.bincount(cr[i] * Kb + cr[j], minlength=K[i] * Kb) / len(r)
                 ts = np.bincount(cs[i] * Kb + cs[j], minlength=K[i] * Kb) / len(s)
@@ -621,15 +548,10 @@ def utility(train_like, test, seed=0):
     out["dp_gap_race"] = float(max(rr) - min(rr)) if len(rr) > 1 else np.nan
     return out
 
-# quick self-check of the torch-free metrics on real data (should give shape ~1, trend_err ~0, c2st ~0.5)
 _a, _b = train_df.sample(frac=0.5, random_state=0), train_df.drop(train_df.sample(frac=0.5, random_state=0).index)
 print("sanity (real vs real): shape %.3f | trend_err %.3f | c2st %.3f" % (col_shape(_a, _b), 1 - trend(_a, _b), c2st(_a, _b, n=2000)))
 
-# In[ ]:
-
-
 def min_dist(A, B, chunk=1024):
-    """Gower distance from each row of A to its closest row of B (numeric: range-scaled L1, categorical: mismatch)."""
     An = torch.tensor(prep.raw_num01(A), device=DEV); Bn = torch.tensor(prep.raw_num01(B), device=DEV)
     Ac = torch.tensor(prep.codes(A)[0], device=DEV); Bc = torch.tensor(prep.codes(B)[0], device=DEV)
     offs = torch.tensor(np.r_[0, np.cumsum(prep.cards)[:-1]], device=DEV)
@@ -654,7 +576,6 @@ def _feat(df, top=20):
     return np.concatenate([z, oh], 1)
 
 def alpha_beta(real, syn, n=5000, seed=0, steps=150):
-    """Our approximation of integrated alpha-precision / beta-recall (Alaa et al., 2022) in a Deep-SVDD embedding."""
     rng = np.random.default_rng(seed)
     r = real.iloc[rng.choice(len(real), min(n, len(real)), replace=False)]; s = syn.iloc[rng.choice(len(syn), min(n, len(syn)), replace=False)]
     Xr, Xs = torch.tensor(_feat(r), device=DEV), torch.tensor(_feat(s), device=DEV)
@@ -676,7 +597,6 @@ def alpha_beta(real, syn, n=5000, seed=0, steps=150):
         ir = 1 - 2 * (R - grid).abs().mean()
     return dict(alpha_precision=float(ip), beta_recall=float(ir))
 
-# fixed member / non-member sets used by every privacy test
 _, _, unseen_te = prep.transform(test_df)
 test_ok = test_df[~unseen_te].reset_index(drop=True)
 n_leak = min(P["leak_n"] or len(test_ok), len(test_ok), len(train_df))
@@ -699,12 +619,6 @@ def evaluate(name, syn):
     r["c2st_auc"] = c2st(train_df, syn, n=P["n_eval"])
     r.update(alpha_beta(train_df, syn)); r.update(utility(syn, test_df)); r.update(privacy(syn))
     return r
-
-# ## 8. Generate with our TabDiff and compare with the baselines
-# The sampler's churn parameter `gamma` is chosen on the **validation** split (best shape + trend), never on the test split. All tables below compare against the real training data (fidelity), the real test data (utility) and train vs test (privacy).
-
-# In[ ]:
-
 
 def gen(model, n, steps, gamma, seed=0, bs=8192):
     set_seed(seed); xs, cs = [], []
@@ -729,9 +643,6 @@ for seed in P["seeds"]:
 for k, v in baselines.items(): synth[k] = v
 print({k: v.shape for k, v in synth.items()})
 
-# In[ ]:
-
-
 rows = []
 r_real = dict(model="Real train (utility upper bound)"); r_real.update(utility(train_df, test_df)); rows.append(r_real)
 for name, syn in synth.items():
@@ -749,10 +660,6 @@ pd.set_option("display.width", 220); pd.set_option("display.max_columns", 30)
 print("Lower is better: trend_err, dp_gaps. Closer to 0.5 is better: c2st_auc, dcr_share, dcr_mia_auc. Higher is better: shape, alpha_precision, beta_recall, util_auc.")
 results_main.round(4)
 
-# In[ ]:
-
-
-# fidelity / utility / privacy overview figure
 names = [i for i in results_main.index if not i.startswith("  ") and not i.startswith("Real")]
 fig, ax = plt.subplots(1, 4, figsize=(17, 3.8))
 for a, (col, title) in zip(ax, [("shape", "Shape (higher better)"), ("trend_err", "Trend error (lower better)"),
@@ -763,15 +670,6 @@ for a, (col, title) in zip(ax, [("shape", "Shape (higher better)"), ("trend_err"
     if col == "dcr_mia_auc": a.axhline(0.5, ls="--", c="k", lw=1)
     if col == "util_auc": a.axhline(results_main.loc["Real train (utility upper bound)", "util_auc"], ls="--", c="k", lw=1)
 plt.tight_layout(); plt.savefig(f"{OUT}/figures/main_comparison.png", dpi=150); plt.show()
-
-# ## 9. Ablation: noise schedules, number of sampling steps, sampler stochasticity
-# Same seed, same training budget, same data; only the schedule differs. Fidelity is measured against the **validation** split.
-# - **per-column (learned):** `rho_j` and `k_j` learned per column (the TabDiff design).
-# - **shared (fixed):** one `rho = 7`, `k = 1` for all columns.
-# Sampling steps and `gamma` are varied at inference time only.
-
-# In[ ]:
-
 
 abl, n_abl = [], min(len(val_df), P["n_eval"])
 def _abl_row(arm, mdl, st, g):
@@ -791,17 +689,6 @@ for a, col in zip(ax, ["shape", "trend_err", "c2st_auc"]):
         d = abl[abl.arm == arm]; a.plot(d.steps, d[col], m, label=arm)
     a.set_xlabel("sampling steps"); a.set_title(col); a.set_xscale("log")
 ax[0].legend(); plt.tight_layout(); plt.savefig(f"{OUT}/figures/ablation_schedule_steps.png", dpi=150); plt.show()
-
-# ## 10. Extension (proposal + Direction 1): classifier-free-guidance imputation and membership leakage
-# **Task.** Hide the target `readmitted` of real patients, give the model all the other 36 columns, and let it impute the target. Guidance weight `w` (the "omega" of the report) trades off conditional vs unconditional predictions: `(1 + w) log p_cond - w log p_uncond`.
-# 1. **Imputation quality** = AUC of the imputed probability against the true label on held-out real patients (proposal extension: missing-value imputation with CFG).
-# 2. **Direction 1 question.** Is the imputation *better on patients the model was trained on* (members) than on new patients (non-members)? If yes, imputation leaks membership even though the synthetic data themselves do not (section 8, DCR share near 0.5).
-# - Membership attack score = fraction of the K imputations that equal the true label.
-# - Members: a random subset of the training split. Non-members: test rows (unseen categories excluded). Same sizes.
-# - Confidence intervals are bootstrap percentiles over rows.
-
-# In[ ]:
-
 
 def impute_p(model, ymodel, xn, xc, w, K, steps):
     out, rows = [], max(1, 8192 // K)
@@ -847,15 +734,6 @@ leak_all.to_csv(f"{OUT}/leak_cfg_{PRESET}.csv", index=False)
 leak_sum = leak_all.groupby("omega").mean(numeric_only=True).drop(columns=["seed"])
 print("\nMean over seeds:"); leak_sum.round(4)
 
-# ## 11. Where does the leak come from? Reference attacks and training length
-# Three reference points so the CFG result can be judged:
-# - **DCR membership attack** on our synthetic data (section 8): does the *generated table* leak membership?
-# - **Tabular classifiers** trained on the same real training data (default and deliberately over-fitted gradient boosting), attacked with the confidence assigned to the true label. These show how much leakage is normal for a plain supervised model.
-# - **Training length:** EMA checkpoints at fractions of training, to see whether the gap grows as the model trains longer.
-
-# In[ ]:
-
-
 def tab_attack(max_depth, max_iter, leaf):
     clf = HistGradientBoostingClassifier(max_depth=max_depth, max_iter=max_iter, max_leaf_nodes=leaf, learning_rate=0.1,
                                          early_stopping=False, random_state=0).fit(prep.ordinal(train_df)[FEATS], train_df[TARGET].astype(int))
@@ -869,7 +747,6 @@ ref_att = pd.DataFrame({"tabular default (depth 6)": tab_attack(6, 100, 31),
                         "tabular over-fitted (deep)": tab_attack(None, 400, 255)}).T
 print(ref_att.round(4))
 
-# training-length analysis (first seed, EMA snapshots), CFG imputation at a few guidance weights
 len_rows = []
 snaps = runs[main_seed]["snaps"]
 for frac in sorted(snaps):
@@ -879,10 +756,6 @@ for frac in sorted(snaps):
 len_df = pd.concat(len_rows, ignore_index=True) if len_rows else pd.DataFrame()
 len_df.to_csv(f"{OUT}/leak_training_length_{PRESET}.csv", index=False)
 
-# In[ ]:
-
-
-# Figures for the Direction 1 extension
 fig, ax = plt.subplots(1, 3, figsize=(16, 4))
 d = leak_sum.reset_index()
 ax[0].plot(d.omega, d.auc_member, "o-", label="members (training patients)"); ax[0].plot(d.omega, d.auc_nonmember, "s--", label="non-members (new patients)")
@@ -906,13 +779,7 @@ if len(len_df):
     for a in ax: a.set_xlabel("% of training"); a.legend(fontsize=8)
     plt.tight_layout(); plt.savefig(f"{OUT}/figures/direction1_training_length.png", dpi=150); plt.show()
 
-# ## 12. Comparison with the official-code run from Direction 1
-# The Direction 1 report used the **official** TabDiff code (8,000 epochs, 3 seeds, 20,354 members and non-members, 20 imputations per row). The numbers below are copied from that report's summary so the two implementations can be compared side by side; our run uses the preset's smaller budget (see the settings printed above), so differences in absolute values are expected and should be discussed in the report, not hidden.
-
-# In[ ]:
-
-
-OFFICIAL_D1 = {   # from DIRECTION1_RESULTS.md (official TabDiff code); approximate values as stated in its summary
+OFFICIAL_D1 = {
     "imputation AUC, members": 0.97, "imputation AUC, non-members": 0.63,
     "MIA AUC, CFG imputation (w=0)": 0.70, "MIA AUC, DCR on synthetic data": 0.51,
     "MIA AUC, tabular default": 0.52, "MIA AUC, tabular over-fitted": 0.61,
@@ -923,21 +790,6 @@ ours = {"imputation AUC, members": leak_sum.loc[w0, "auc_member"], "imputation A
         "MIA AUC, tabular default": ref_att.loc["tabular default (depth 6)", "mia_auc"], "MIA AUC, tabular over-fitted": ref_att.loc["tabular over-fitted (deep)", "mia_auc"]}
 cmp_df = pd.DataFrame({"official code (Direction 1)": OFFICIAL_D1, f"ours ({PRESET})": ours}).round(3)
 cmp_df.to_csv(f"{OUT}/comparison_with_official_{PRESET}.csv"); cmp_df
-
-# ## 13. Summary files and honest scope notes
-# Everything is written to `tabdiff_outputs/`: `results_main_*.csv`, `ablation_*.csv`, `leak_cfg_*.csv`, `leak_training_length_*.csv`, `comparison_with_official_*.csv`, `figures/*.png`, processed data and synthetic tables. Run the final report numbers from `PRESET = "FULL"`.
-# 
-# **Own work vs external code (for the report):** the data processing, split, TabDiff model, training loop, samplers, CFG imputation, all metrics, ablations and the leakage analysis were written by us from the paper. External: `ctgan` (CTGAN, TVAE), PyTorch, scikit-learn, SciPy, pandas. The official TabDiff repository was not used.
-# 
-# **Deviations to state in the report**
-# 1. The proposal planned to run the official TabDiff code as the generative model; this submission uses our own implementation instead (and keeps the Direction 1 official-code numbers only as a reference).
-# 2. Training budget is far below the paper's 8,000 epochs; compare with the paper's numbers only qualitatively.
-# 3. The learned categorical schedule uses our own score-function estimator, and the numeric/categorical loss weighting follows the paper's description, not its code. Alpha-precision/beta-recall are our approximation of the published metric.
-# 4. Tree-based evaluators use ordinal-coded categoricals.
-# 5. One medical dataset (UCI Diabetes 130-US Hospitals, from the UCI repository; confirm and cite its licence in the report).
-
-# In[ ]:
-
 
 import shutil
 import os
@@ -952,8 +804,3 @@ shutil.make_archive(
 
 print("File saved successfully.")
 print(os.path.abspath(file))
-
-# In[ ]:
-
-
-
